@@ -1,13 +1,18 @@
 from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+import pytest
 from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
 
+from doctorly.agents import nodes as agent_nodes
 from doctorly.agents.graph import build_patient_support_graph
 from doctorly.agents.safety import is_emergency, mentions_symptom_or_pain
 from doctorly.core.config import get_settings
-from doctorly.schemas.agent import RouteDecision
+from doctorly.schemas.agent import BookingPreferences, RouteDecision
 
 
 def test_is_emergency_detects_english_roman_urdu_and_urdu() -> None:
@@ -135,3 +140,176 @@ def test_low_confidence_symptom_query_routes_to_emergency() -> None:
 
     assert result["intent"] == "emergency"
     assert "Emergency Department" in result["response"]
+
+
+def test_booking_requires_explicit_confirmation_before_booking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slot = {
+        "id": str(uuid4()),
+        "doctor_id": str(uuid4()),
+        "doctor_name": "Dr Test",
+        "specialty": "Cardiology",
+        "starts_at": datetime.now(UTC).isoformat(),
+        "ends_at": (datetime.now(UTC) + timedelta(minutes=30)).isoformat(),
+    }
+    patient_id = uuid4()
+    conversation_id = uuid4()
+    booked: list[dict[str, object]] = []
+
+    class FakeSession:
+        def get(self, model, item_id):
+            assert item_id == patient_id
+            return object()
+
+    class FakeBookingService:
+        def __init__(self, _session) -> None:
+            pass
+
+        def book(self, _patient, slot_id, *, booking_request_id):
+            booked.append(
+                {"slot_id": slot_id, "booking_request_id": booking_request_id}
+            )
+            return SimpleNamespace(
+                id=uuid4(),
+                availability_slot=SimpleNamespace(
+                    starts_at=datetime.now(UTC) + timedelta(days=2)
+                ),
+            )
+
+    monkeypatch.setattr(agent_nodes, "BookingService", FakeBookingService)
+    booking_node = agent_nodes.make_booking_node(
+        session_factory=lambda: nullcontext(FakeSession())
+    )
+    selected = booking_node(
+        {
+            "messages": [HumanMessage(content="option 1")],
+            "patient_id": patient_id,
+            "conversation_id": conversation_id,
+            "booking_slots": [slot],
+            "booking_preferences": {},
+        }
+    )
+
+    assert selected["awaiting_confirmation"] is True
+    assert selected["pending_booking_slot"] == slot
+    assert booked == []
+
+    confirmed = booking_node(
+        {
+            "messages": [HumanMessage(content="confirm booking")],
+            "patient_id": patient_id,
+            "conversation_id": conversation_id,
+            "booking_slots": [slot],
+            "pending_booking_slot": slot,
+            "booking_preferences": {},
+        }
+    )
+
+    assert len(booked) == 1
+    assert booked[0]["slot_id"] == UUID(slot["id"])
+    assert confirmed["intent"] == "booking"
+    assert confirmed["appointment_id"]
+
+
+def test_staff_review_interrupt_resumes_and_books_only_after_approval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patient_id = uuid4()
+    conversation_id = uuid4()
+    thread_id = str(uuid4())
+    starts_at = datetime.now(UTC) + timedelta(days=2)
+    slot = SimpleNamespace(
+        id=uuid4(),
+        doctor_id=uuid4(),
+        starts_at=starts_at,
+        ends_at=starts_at + timedelta(minutes=30),
+        doctor=SimpleNamespace(display_name="Dr Test", specialty="Cardiology"),
+    )
+    bookings: list[UUID] = []
+
+    class FakeBookingParser:
+        def invoke(self, _messages):
+            return BookingPreferences(
+                specialty="Cardiology",
+                needs_staff_review=True,
+            )
+
+    class FakeLLM:
+        def with_structured_output(self, _schema):
+            return FakeBookingParser()
+
+    class FakeDoctorRepository:
+        def __init__(self, _session) -> None:
+            pass
+
+        def list_active(self):
+            return [slot.doctor]
+
+    class FakeAppointmentRepository:
+        def __init__(self, _session) -> None:
+            pass
+
+        def get_available_slots(self, **_filters):
+            return [slot]
+
+    class FakeBookingService:
+        def __init__(self, _session) -> None:
+            pass
+
+        def book(self, _patient, slot_id, *, booking_request_id):
+            assert slot_id == slot.id
+            assert booking_request_id
+            bookings.append(slot_id)
+            return SimpleNamespace(
+                id=uuid4(),
+                availability_slot=SimpleNamespace(starts_at=starts_at),
+            )
+
+    class FakeSession:
+        def get(self, _model, _item_id):
+            return object()
+
+    monkeypatch.setattr(agent_nodes, "get_llm", lambda: FakeLLM())
+    monkeypatch.setattr(agent_nodes, "DoctorRepository", FakeDoctorRepository)
+    monkeypatch.setattr(
+        agent_nodes, "AppointmentRepository", FakeAppointmentRepository
+    )
+    monkeypatch.setattr(agent_nodes, "BookingService", FakeBookingService)
+
+    graph = build_patient_support_graph(
+        session_factory=lambda: nullcontext(FakeSession()),
+        router_model=FakeRouter(RouteDecision(intent="booking", confidence=0.99)),
+        checkpointer=MemorySaver(),
+    )
+    config = {"configurable": {"thread_id": thread_id}}
+    result = graph.invoke(
+        {
+            "messages": [
+                HumanMessage(content="Find a cardiologist and ask staff to review")
+            ],
+            "patient_id": patient_id,
+            "conversation_id": conversation_id,
+        },
+        config=config,
+    )
+    assert result["available_slots"][0]["id"] == str(slot.id)
+    assert bookings == []
+
+    selected = graph.invoke(
+        {"messages": [HumanMessage(content="option 1")]},
+        config=config,
+    )
+    assert selected["awaiting_confirmation"] is True
+    assert bookings == []
+
+    interrupted = graph.invoke(
+        {"messages": [HumanMessage(content="confirm booking")]},
+        config=config,
+    )
+    assert interrupted["__interrupt__"]
+    assert bookings == []
+
+    approved = graph.invoke(Command(resume={"approved": True}), config=config)
+    assert approved["appointment_id"]
+    assert bookings == [slot.id]

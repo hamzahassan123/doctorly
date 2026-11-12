@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sse_starlette.sse import AppStatus
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -76,6 +77,7 @@ def test_patient_auth_booking_ownership_and_staff_access(
     api_engine,
 ) -> None:
     async def workflow() -> None:
+        AppStatus.should_exit_event = asyncio.Event()
         doctor_id, slot_id = add_future_slot(api_engine)
         doctors = await api_client.get("/doctors")
         slots = await api_client.get("/slots", params={"doctor_id": str(doctor_id)})
@@ -273,21 +275,19 @@ def test_chat_uses_authenticated_patient_id(
         def __init__(self) -> None:
             self.input_state = None
 
-        async def astream_events(self, state, **kwargs):
+        async def astream(self, state, **kwargs):
             self.input_state = state
             yield {
-                "event": "on_chain_end",
-                "data": {
-                    "output": {
-                        "intent": "faq",
-                        "response": "Visiting hours are 9 AM to 5 PM.",
-                        "retrieved_context": [],
-                        "available_slots": [],
-                    }
-                },
+                "faq": {
+                    "intent": "faq",
+                    "response": "Visiting hours are 9 AM to 5 PM.",
+                    "retrieved_context": [],
+                    "available_slots": [],
+                }
             }
 
     async def workflow() -> None:
+        AppStatus.should_exit_event = asyncio.Event()
         registration = await api_client.post(
             "/register",
             json={
@@ -323,5 +323,119 @@ def test_chat_uses_authenticated_patient_id(
         assert "event: message" in stream
         assert "Visiting hours are 9 AM to 5 PM." in stream
         assert fake_graph.input_state["patient_id"] == UUID(current_user.json()["id"])
+
+    asyncio.run(workflow())
+
+
+def test_conversation_messages_persist_replay_and_enforce_ownership(
+    api_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeGraph:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.patient_id = None
+
+        async def astream(self, state, **kwargs):
+            self.calls += 1
+            self.patient_id = state["patient_id"]
+            yield {
+                "faq": {
+                    "intent": "faq",
+                    "response": "Visiting hours are 9 AM to 5 PM.",
+                    "retrieved_context": [],
+                    "available_slots": [],
+                }
+            }
+
+    async def workflow() -> None:
+        AppStatus.should_exit_event = asyncio.Event()
+
+        async def register_and_login(email: str, password: str) -> dict[str, str]:
+            registration = await api_client.post(
+                "/register",
+                json={
+                    "email": email,
+                    "password": password,
+                    "full_name": "Conversation Patient",
+                },
+            )
+            login = await api_client.post(
+                "/login",
+                json={"email": email, "password": password},
+            )
+            assert registration.status_code == 201
+            assert login.status_code == 200
+            return {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        first_patient_headers = await register_and_login(
+            "conversation-one@example.com",
+            "secure-test-password-6",
+        )
+        second_patient_headers = await register_and_login(
+            "conversation-two@example.com",
+            "secure-test-password-7",
+        )
+        fake_graph = FakeGraph()
+        monkeypatch.setattr(chat_route, "patient_support_graph", fake_graph)
+
+        created = await api_client.post(
+            "/conversations",
+            headers=first_patient_headers,
+            json={},
+        )
+        assert created.status_code == 201
+        conversation_id = created.json()["id"]
+        client_message_id = UUID("f1e7a9ce-79db-4fc6-9344-2e234daf46d4")
+        payload = {
+            "client_message_id": str(client_message_id),
+            "message": "What are visiting hours?",
+        }
+
+        response = await api_client.post(
+            f"/conversations/{conversation_id}/messages",
+            headers=first_patient_headers,
+            json=payload,
+        )
+        assert response.status_code == 200
+        assert "event: message" in response.text
+        assert "Visiting hours are 9 AM to 5 PM." in response.text
+
+        detail = await api_client.get(
+            f"/conversations/{conversation_id}",
+            headers=first_patient_headers,
+        )
+        assert detail.status_code == 200
+        assert [message["role"] for message in detail.json()["messages"]] == [
+            "user",
+            "assistant",
+        ]
+        assert fake_graph.patient_id == UUID(
+            (await api_client.get("/me", headers=first_patient_headers)).json()["id"]
+        )
+
+        replay = await api_client.post(
+            f"/conversations/{conversation_id}/messages",
+            headers=first_patient_headers,
+            json=payload,
+        )
+        assert replay.status_code == 200
+        assert "event: message" in replay.text
+        assert fake_graph.calls == 1
+
+        foreign_read = await api_client.get(
+            f"/conversations/{conversation_id}",
+            headers=second_patient_headers,
+        )
+        foreign_write = await api_client.post(
+            f"/conversations/{conversation_id}/messages",
+            headers=second_patient_headers,
+            json={
+                "client_message_id": str(UUID("3e4ed45a-851b-463b-a014-19e642587ca4")),
+                "message": "Read someone else's conversation",
+            },
+        )
+        assert foreign_read.status_code == 404
+        assert foreign_write.status_code == 404
 
     asyncio.run(workflow())

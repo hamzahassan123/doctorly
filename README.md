@@ -203,12 +203,27 @@ Public and authenticated routes include:
 | `POST /appointments`, `GET /appointments` | Book a slot and list the current patient's appointments |
 | `GET /staff/appointments` | Staff-only appointment queue |
 | `PATCH /staff/appointments/{appointment_id}` | Staff-only status/flag updates |
-| `POST /chat` | Authenticated patient-support stream |
+| `POST /conversations`, `GET /conversations` | Create and list the authenticated patient's conversations |
+| `GET /conversations/{conversation_id}` | Load a patient-owned conversation and message history |
+| `POST /conversations/{conversation_id}/messages` | Persist and stream a patient message |
+| `GET /staff/conversations/review` | Staff-only pending booking review queue |
+| `POST /staff/conversations/{conversation_id}/resume` | Staff decision and LangGraph review resume |
+| `POST /chat` | Legacy authenticated patient-support stream |
 | `GET /health`, `GET /health/ready` | Liveness and database readiness |
 
 Public registration creates patient accounts only. Staff identities must be
 provisioned through a trusted administrative process. Database migrations are
-explicit; application startup does not automatically alter the schema.
+explicit; application startup does not automatically alter the schema. Apply
+the latest migration before starting the API: it adds durable conversations,
+booking request idempotency, and the PostgreSQL LangGraph checkpoint tables.
+
+Conversation messages are stored in PostgreSQL and scoped to the authenticated
+patient. The LangGraph checkpoint store is also PostgreSQL-backed. Chat SSE
+delivers completed assistant messages and status events; it does not claim
+incremental LLM token streaming. Appointment availability and creation are
+deterministic. A chat booking is not created until the patient selects an
+available slot and explicitly confirms; a request for staff review pauses the
+graph until a staff decision is recorded.
 
 ## Configuration and security
 

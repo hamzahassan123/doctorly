@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -9,6 +10,8 @@ from doctorly.repositories.appointments import AppointmentRepository
 from doctorly.services.email import send_booking_confirmation_email
 from doctorly.services.errors import SlotUnavailableError
 
+logger = logging.getLogger(__name__)
+
 
 def _trigger_booking_email(patient: User, appointment: Appointment) -> None:
     slot = appointment.availability_slot
@@ -16,15 +19,21 @@ def _trigger_booking_email(patient: User, appointment: Appointment) -> None:
         return
 
     async def _send() -> None:
-        await send_booking_confirmation_email(
-            recipient=patient.email,
-            summary=f"Appointment with {slot.doctor.display_name}",
-            start=slot.starts_at,
-            end=slot.ends_at,
-            location=slot.doctor.display_name,
-            description=f"Appointment with Dr. {slot.doctor.display_name}",
-            uid=str(appointment.id),
-        )
+        try:
+            await send_booking_confirmation_email(
+                recipient=patient.email,
+                summary=f"Appointment with {slot.doctor.display_name}",
+                start=slot.starts_at,
+                end=slot.ends_at,
+                location=slot.doctor.display_name,
+                description=f"Appointment with Dr. {slot.doctor.display_name}",
+                uid=str(appointment.id),
+            )
+        except Exception as error:
+            logger.warning(
+                "Appointment email delivery failed",
+                extra={"error_type": type(error).__name__},
+            )
 
     try:
         loop = asyncio.get_running_loop()
@@ -40,21 +49,48 @@ class BookingService:
         self.session = session
         self.appointments = AppointmentRepository(session)
 
-    def book(self, patient: User, slot_id: UUID) -> Appointment:
+    def book(
+        self,
+        patient: User,
+        slot_id: UUID,
+        *,
+        booking_request_id: UUID | None = None,
+    ) -> Appointment:
         if patient.role != UserRole.PATIENT or patient.patient_profile is None:
             raise PermissionError("A patient profile is required to book an appointment")
+
+        if booking_request_id is not None:
+            existing = self.appointments.get_by_booking_request_id(booking_request_id)
+            if existing is not None:
+                if (
+                    existing.patient_id != patient.id
+                    or existing.availability_slot_id != slot_id
+                ):
+                    raise SlotUnavailableError()
+                return existing
 
         slot = self.appointments.get_available_slot(slot_id)
         if slot is None or self.appointments.check_conflicts(slot_id):
             raise SlotUnavailableError()
 
         appointment = self.appointments.create_appointment(patient.id, slot_id)
+        appointment.booking_request_id = booking_request_id
         appointment.availability_slot = slot
         try:
             self.session.flush()
             self.session.commit()
         except IntegrityError as exc:
             self.session.rollback()
+            if booking_request_id is not None and _is_booking_request_conflict(exc):
+                existing = self.appointments.get_by_booking_request_id(
+                    booking_request_id
+                )
+                if (
+                    existing is not None
+                    and existing.patient_id == patient.id
+                    and existing.availability_slot_id == slot_id
+                ):
+                    return existing
             if _is_active_slot_conflict(exc):
                 raise SlotUnavailableError() from exc
             raise
@@ -67,3 +103,10 @@ def _is_active_slot_conflict(error: IntegrityError) -> bool:
     if constraint_name == "uq_appointments_active_slot":
         return True
     return "appointments.availability_slot_id" in str(error.orig).lower()
+
+
+def _is_booking_request_conflict(error: IntegrityError) -> bool:
+    constraint_name = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
+    if constraint_name == "uq_appointments_booking_request_id":
+        return True
+    return "appointments.booking_request_id" in str(error.orig).lower()

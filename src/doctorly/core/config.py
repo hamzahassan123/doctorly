@@ -110,6 +110,8 @@ class Settings(BaseSettings):
         default="gemini-1.5-flash",
         validation_alias=AliasChoices("LLM_MODEL", "DOCTORLY_LLM_MODEL"),
     )
+    llm_timeout_seconds: float = Field(default=30, gt=0, le=120)
+    hospital_timezone: str = "Asia/Karachi"
     gemini_api_key: str | None = Field(
         default=None,
         validation_alias=AliasChoices(

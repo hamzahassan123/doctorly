@@ -52,6 +52,8 @@ def test_google_provider_uses_gemini_chat_model(
         "model": "gemini-1.5-flash",
         "api_key": "gemini-test-key",
         "temperature": 0,
+        "max_retries": 0,
+        "timeout": 30,
     }
 
 
@@ -93,6 +95,7 @@ def test_other_providers_use_langchain_model_factory(
         "model_provider": provider,
         "api_key": expected_key,
         "temperature": 0,
+        "timeout": 30,
     }
 
 

@@ -25,6 +25,11 @@ class AppointmentRepository:
         self,
         *,
         doctor_id: UUID | None = None,
+        specialty: str | None = None,
+        doctor_name: str | None = None,
+        starts_after: datetime | None = None,
+        starts_before: datetime | None = None,
+        limit: int | None = None,
         now: datetime | None = None,
     ) -> list[AvailabilitySlot]:
         current_time = now or datetime.now(UTC)
@@ -49,6 +54,16 @@ class AppointmentRepository:
         )
         if doctor_id is not None:
             query = query.where(AvailabilitySlot.doctor_id == doctor_id)
+        if specialty:
+            query = query.where(Doctor.specialty.ilike(f"%{specialty.strip()}%"))
+        if doctor_name:
+            query = query.where(Doctor.display_name.ilike(f"%{doctor_name.strip()}%"))
+        if starts_after is not None:
+            query = query.where(AvailabilitySlot.starts_at >= starts_after)
+        if starts_before is not None:
+            query = query.where(AvailabilitySlot.starts_at < starts_before)
+        if limit is not None:
+            query = query.limit(limit)
         return list(self.session.scalars(query).all())
 
     def get_available_slot(
@@ -97,6 +112,15 @@ class AppointmentRepository:
         )
         self.session.add(appointment)
         return appointment
+
+    def get_by_booking_request_id(
+        self, booking_request_id: UUID
+    ) -> Appointment | None:
+        return self.session.scalar(
+            select(Appointment)
+            .options(selectinload(Appointment.availability_slot))
+            .where(Appointment.booking_request_id == booking_request_id)
+        )
 
     def get_for_patient(self, patient_id: UUID) -> list[Appointment]:
         return list(

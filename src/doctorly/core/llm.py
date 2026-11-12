@@ -25,6 +25,8 @@ def get_llm() -> BaseChatModel:
             model=model,
             api_key=settings.gemini_api_key,
             temperature=0,
+            max_retries=0,
+            timeout=settings.llm_timeout_seconds,
         )
 
     provider_keys = {
@@ -47,6 +49,7 @@ def get_llm() -> BaseChatModel:
             model_provider=provider,
             api_key=api_key,
             temperature=0,
+            timeout=settings.llm_timeout_seconds,
         )
     except ImportError as exc:
         raise LLMConfigurationError(

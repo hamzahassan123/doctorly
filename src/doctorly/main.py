@@ -1,5 +1,10 @@
+from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from sqlalchemy.engine import make_url
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -14,6 +19,7 @@ from doctorly.api.routes.chat import router as chat_router
 from doctorly.api.routes.doctors import router as doctors_router
 from doctorly.api.routes.staff import router as staff_router
 from doctorly.core.config import configure_langsmith, configure_logging, get_settings
+from doctorly.agents.graph import build_patient_support_graph
 
 
 def create_app() -> FastAPI:
@@ -31,7 +37,25 @@ def create_app() -> FastAPI:
         )
     trace.set_tracer_provider(provider)
 
-    app = FastAPI(title="Doctorly API")
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        database_url = make_url(settings.database_url)
+        if database_url.drivername.startswith("postgresql"):
+            checkpoint_url = database_url.set(drivername="postgresql").render_as_string(
+                hide_password=False
+            )
+        else:
+            raise RuntimeError("LangGraph checkpointing requires PostgreSQL")
+        async with AsyncPostgresSaver.from_conn_string(checkpoint_url) as checkpointer:
+            await checkpointer.aget_tuple(
+                {"configurable": {"thread_id": "__doctorly_schema_check__"}}
+            )
+            app.state.patient_support_graph = build_patient_support_graph(
+                checkpointer=checkpointer
+            )
+            yield
+
+    app = FastAPI(title="Doctorly API", lifespan=lifespan)
     cors_origins = [
         origin.strip()
         for origin in settings.cors_origins.split(",")

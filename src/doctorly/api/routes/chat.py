@@ -1,68 +1,396 @@
+import asyncio
 import json
 import logging
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from langchain_core.messages import HumanMessage
+from langgraph.types import Command
+from sse_starlette.event import ServerSentEvent
 from sse_starlette.sse import EventSourceResponse
+from sqlalchemy import or_, update
+from sqlalchemy.orm import Session
 
 from doctorly.agents.graph import patient_support_graph
+from doctorly.core.config import get_settings
 from doctorly.core.llm import LLMConfigurationError
 from doctorly.core.security import require_patient
-from doctorly.models import User
-from doctorly.schemas.chat import ChatRequest
+from doctorly.db.session import get_session
+from doctorly.models import Conversation, ConversationMessage, User
+from doctorly.repositories.conversations import ConversationRepository
+from doctorly.schemas.chat import (
+    ChatRequest,
+    ConversationCreate,
+    ConversationDetail,
+    ConversationMessageCreate,
+    ConversationRead,
+)
+from doctorly.services.llm_reliability import LLMProviderUnavailable
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"])
+_TURN_LEASE = timedelta(minutes=5)
 
 
-def _event(event_name: str, payload: dict[str, object]) -> str:
-    return f"event: {event_name}\ndata: {json.dumps(payload, default=str)}\n\n"
+def graph_for_request(request: Request):
+    return getattr(request.app.state, "patient_support_graph", None) or patient_support_graph
+
+
+def _sse(event: str, payload: dict[str, object]) -> ServerSentEvent:
+    return ServerSentEvent(event=event, data=json.dumps(payload, default=str))
+
+
+def _assistant_message_id(conversation_id: UUID, client_message_id: UUID) -> UUID:
+    return uuid5(conversation_id, f"assistant:{client_message_id}")
+
+
+def _message_payload(message: ConversationMessage) -> dict[str, object]:
+    return {
+        "id": str(message.id),
+        "role": message.role,
+        "content": message.content,
+        "metadata_json": message.metadata_json,
+        "created_at": message.created_at.isoformat(),
+    }
+
+
+def _result_from_update(update_data: dict[str, object]) -> dict[str, object] | None:
+    for node_output in update_data.values():
+        if isinstance(node_output, dict) and isinstance(
+            node_output.get("response"), str
+        ):
+            return node_output
+    return None
+
+
+async def _run_graph(
+    request: Request,
+    conversation: Conversation,
+    patient: User,
+    client_message_id: UUID,
+    message: str,
+) -> tuple[dict[str, object] | None, bool]:
+    graph = graph_for_request(request)
+    config = {"configurable": {"thread_id": str(conversation.thread_id)}}
+    input_state = {
+        "messages": [
+            HumanMessage(content=message, id=str(client_message_id))
+        ],
+        "patient_id": patient.id,
+        "conversation_id": conversation.id,
+    }
+    final_output: dict[str, object] | None = None
+    interrupted = False
+    async for update_data in graph.astream(
+        input_state,
+        config=config,
+        stream_mode="updates",
+    ):
+        if await request.is_disconnected():
+            return None, False
+        if "__interrupt__" in update_data:
+            interrupted = True
+        final_output = _result_from_update(update_data) or final_output
+    return final_output, interrupted
+
+
+def _acquire_turn(
+    session: Session, conversation: Conversation, client_message_id: UUID
+) -> bool:
+    now = datetime.now(UTC)
+    result = session.execute(
+        update(Conversation)
+        .where(
+            Conversation.id == conversation.id,
+            Conversation.patient_id == conversation.patient_id,
+            or_(
+                Conversation.active_turn_until.is_(None),
+                Conversation.active_turn_until < now,
+            ),
+        )
+        .values(
+            active_turn_id=client_message_id,
+            active_turn_until=now + _TURN_LEASE,
+        )
+    )
+    session.commit()
+    return result.rowcount == 1
+
+
+def _release_turn(session: Session, conversation_id: UUID) -> None:
+    session.execute(
+        update(Conversation)
+        .where(Conversation.id == conversation_id)
+        .values(active_turn_id=None, active_turn_until=None)
+    )
+    session.commit()
+
+
+async def _stream_message(
+    request: Request,
+    session: Session,
+    conversation: Conversation,
+    patient: User,
+    client_message_id: UUID,
+    message: str,
+    *,
+    announce_conversation: bool = False,
+) -> EventSourceResponse:
+    repository = ConversationRepository(session)
+    existing_user_message = repository.get_message_by_client_id(
+        conversation.id, client_message_id
+    )
+    if existing_user_message is not None and existing_user_message.content != message:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This message identifier was already used for different content",
+        )
+
+    assistant_id = _assistant_message_id(conversation.id, client_message_id)
+    if existing_user_message is not None:
+        existing_assistant = repository.get_message_by_id(
+            conversation.id, assistant_id
+        )
+        if existing_assistant is not None:
+            async def replay():
+                if announce_conversation:
+                    yield _sse(
+                        "conversation",
+                        {"conversation_id": str(conversation.id)},
+                    )
+                yield _sse(
+                    "message",
+                    {
+                        "conversation_id": str(conversation.id),
+                        "message": _message_payload(existing_assistant),
+                        "result": existing_assistant.metadata_json,
+                    },
+                )
+                yield _sse("done", {"status": "complete"})
+
+            return EventSourceResponse(replay())
+
+    if not _acquire_turn(session, conversation, client_message_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Another message is being processed for this conversation",
+        )
+
+    if existing_user_message is None:
+        repository.add_user_message(conversation.id, client_message_id, message)
+    conversation.updated_at = datetime.now(UTC)
+    if not conversation.title:
+        conversation.title = message.strip()[:160]
+    session.commit()
+    conversation_id = conversation.id
+    thread_id = conversation.thread_id
+    session.close()
+
+    async def event_generator():
+        completed = False
+        if announce_conversation:
+            yield _sse("conversation", {"conversation_id": str(conversation_id)})
+        try:
+            conversation_for_graph = Conversation(
+                id=conversation_id,
+                patient_id=patient.id,
+                thread_id=thread_id,
+            )
+            output, interrupted = await _run_graph(
+                request,
+                conversation_for_graph,
+                patient,
+                client_message_id,
+                message,
+            )
+            if await request.is_disconnected():
+                return
+
+            if interrupted:
+                response_text = (
+                    "I’ve requested staff review before booking. No appointment "
+                    "will be created until staff review is complete."
+                )
+                result: dict[str, object] = {
+                    "intent": "booking",
+                    "retrieved_context": [],
+                    "available_slots": [],
+                    "status": "pending_review",
+                }
+            elif output is not None:
+                response_text = str(output["response"])
+                result = {
+                    "intent": output.get("intent", "clarifying"),
+                    "retrieved_context": output.get("retrieved_context", []),
+                    "available_slots": output.get("available_slots", []),
+                }
+                if "appointment_id" in output:
+                    result["appointment_id"] = output["appointment_id"]
+                if "awaiting_confirmation" in output:
+                    result["awaiting_confirmation"] = output["awaiting_confirmation"]
+            else:
+                raise RuntimeError("The patient-support graph returned no response")
+
+            with Session(bind=session.get_bind()) as write_session:
+                write_repository = ConversationRepository(write_session)
+                stored_conversation = write_repository.get_by_id(conversation_id)
+                if stored_conversation is None:
+                    raise RuntimeError("Conversation disappeared during processing")
+                prior = write_repository.get_message_by_id(
+                    conversation_id, assistant_id
+                )
+                if prior is None:
+                    stored_message = write_repository.add_assistant_message(
+                        conversation_id,
+                        assistant_id,
+                        response_text,
+                        result,
+                    )
+                else:
+                    stored_message = prior
+                stored_conversation.review_status = (
+                    "pending_review" if interrupted else "active"
+                )
+                stored_conversation.updated_at = datetime.now(UTC)
+                stored_conversation.active_turn_id = None
+                stored_conversation.active_turn_until = None
+                write_session.commit()
+                write_session.refresh(stored_message)
+                payload = _message_payload(stored_message)
+
+            yield _sse(
+                "message",
+                {
+                    "conversation_id": str(conversation_id),
+                    "message": payload,
+                    "result": result,
+                },
+            )
+            yield _sse("done", {"status": "complete"})
+            completed = True
+        except asyncio.CancelledError:
+            raise
+        except LLMConfigurationError as error:
+            logger.warning(
+                "Chat provider is not configured",
+                extra={"error_type": type(error).__name__},
+            )
+            yield _sse(
+                "error",
+                {"detail": "The assistant is not configured. Please contact support."},
+            )
+        except LLMProviderUnavailable as error:
+            logger.warning(
+                "Chat provider remained unavailable after retries",
+                extra={"error_type": type(error).__name__},
+            )
+            yield _sse(
+                "error",
+                {
+                    "detail": (
+                        "The assistant is temporarily unavailable. Please try again."
+                    )
+                },
+            )
+        except Exception as error:
+            logger.error(
+                "Chat request failed",
+                extra={
+                    "conversation_id": str(conversation_id),
+                    "error_type": type(error).__name__,
+                },
+            )
+            yield _sse(
+                "error",
+                {"detail": "The assistant could not complete this request."},
+            )
+        finally:
+            if not completed:
+                _release_turn(session, conversation_id)
+
+    return EventSourceResponse(event_generator(), send_timeout=45)
+
+
+@router.post("/conversations", response_model=ConversationRead, status_code=201)
+def create_conversation(
+    request: ConversationCreate,
+    patient: User = Depends(require_patient),
+    session: Session = Depends(get_session),
+) -> Conversation:
+    return ConversationRepository(session).create(patient.id, request.title)
+
+
+@router.get("/conversations", response_model=list[ConversationRead])
+def list_conversations(
+    patient: User = Depends(require_patient),
+    session: Session = Depends(get_session),
+) -> list[Conversation]:
+    return ConversationRepository(session).list_for_patient(patient.id)
+
+
+@router.get(
+    "/conversations/{conversation_id}",
+    response_model=ConversationDetail,
+)
+def get_conversation(
+    conversation_id: UUID,
+    patient: User = Depends(require_patient),
+    session: Session = Depends(get_session),
+) -> Conversation:
+    conversation = ConversationRepository(session).get_for_patient(
+        conversation_id, patient.id
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {
+        "conversation": conversation,
+        "messages": conversation.messages,
+    }
+
+
+@router.post("/conversations/{conversation_id}/messages")
+async def send_conversation_message(
+    conversation_id: UUID,
+    request: ConversationMessageCreate,
+    http_request: Request,
+    patient: User = Depends(require_patient),
+    session: Session = Depends(get_session),
+) -> EventSourceResponse:
+    conversation = ConversationRepository(session).get_for_patient(
+        conversation_id, patient.id
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    if conversation.review_status == "pending_review":
+        raise HTTPException(
+            status_code=409,
+            detail="This conversation is waiting for staff review",
+        )
+    return await _stream_message(
+        http_request,
+        session,
+        conversation,
+        patient,
+        request.client_message_id,
+        request.message,
+    )
 
 
 @router.post("/chat")
 async def chat(
     request: ChatRequest,
+    http_request: Request,
     patient: User = Depends(require_patient),
+    session: Session = Depends(get_session),
 ) -> EventSourceResponse:
-    async def event_generator():
-        try:
-            async for event in patient_support_graph.astream_events(
-                {
-                    "messages": [HumanMessage(content=request.message)],
-                    "patient_id": patient.id,
-                },
-                version="v1",
-                stream_mode="updates",
-            ):
-                if event.get("event") != "on_chain_end":
-                    continue
-
-                output = event.get("data", {}).get("output")
-                if not isinstance(output, dict):
-                    continue
-
-                payload = {
-                    "intent": output.get("intent", "faq"),
-                    "response": output.get("response", ""),
-                    "retrieved_context": output.get("retrieved_context", []),
-                    "available_slots": output.get("available_slots", []),
-                }
-                if payload["response"]:
-                    yield _event("message", payload)
-                    break
-            yield _event("done", {"status": "complete"})
-        except LLMConfigurationError as exc:
-            logger.exception("Chat stream could not start because the LLM is not configured")
-            yield _event(
-                "error",
-                {"detail": "Patient chat is not configured"},
-            )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Patient chat is not configured",
-            ) from exc
-        except Exception:
-            logger.exception("Chat stream failed")
-            yield _event("error", {"detail": "Chat stream failed"})
-
-    return EventSourceResponse(event_generator())
+    conversation = ConversationRepository(session).create(patient.id)
+    return await _stream_message(
+        http_request,
+        session,
+        conversation,
+        patient,
+        uuid4(),
+        request.message,
+        announce_conversation=True,
+    )

@@ -60,6 +60,36 @@ export interface ChatResult {
   response: string;
   retrieved_context: Array<{ title: string; content: string; source: string }>;
   available_slots: Array<Record<string, string>>;
+  appointment_id?: string;
+  awaiting_confirmation?: boolean;
+  status?: string;
+}
+
+export interface Conversation {
+  id: string;
+  title: string | null;
+  review_status: "active" | "pending_review";
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConversationMessage {
+  id: string;
+  role: "user" | "assistant" | "staff";
+  content: string;
+  metadata_json: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ConversationDetail {
+  conversation: Conversation;
+  messages: ConversationMessage[];
+}
+
+export interface ChatStreamResult {
+  conversation_id: string;
+  message: ConversationMessage;
+  result: ChatResult;
 }
 
 export class ApiError extends Error {
@@ -144,6 +174,14 @@ export const api = {
       body: JSON.stringify({ availability_slot_id: availabilitySlotId }),
     }),
   staffAppointments: () => apiRequest<Appointment[]>("/staff/appointments"),
+  conversations: () => apiRequest<Conversation[]>("/conversations"),
+  createConversation: () =>
+    apiRequest<Conversation>("/conversations", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  conversation: (id: string) =>
+    apiRequest<ConversationDetail>(`/conversations/${id}`),
   updateStaffAppointment: (
     id: string,
     changes: { status?: AppointmentStatus; is_flagged?: boolean },
@@ -189,22 +227,30 @@ function decodeSseFrame(
   return { event, data: value };
 }
 
-export async function streamChat(
+export async function streamConversationMessage(
+  conversationId: string,
+  clientMessageId: string,
   message: string,
-  onToken: (token: string) => void,
+  onText: (text: string) => void,
   signal?: AbortSignal,
-): Promise<ChatResult> {
+): Promise<ChatStreamResult> {
   const token = tokenStorage.get();
-  const response = await fetch(`${API_BASE_URL}/chat`, {
+  const response = await fetch(
+    `${API_BASE_URL}/conversations/${conversationId}/messages`,
+    {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Accept: "text/event-stream",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({
+      client_message_id: clientMessageId,
+      message,
+    }),
     signal,
-  });
+    },
+  );
   if (!response.ok) {
     throw new ApiError(await errorMessage(response), response.status);
   }
@@ -213,25 +259,31 @@ export async function streamChat(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let result: ChatResult | undefined;
-  let accumulatedTokens = "";
-  const emitToken = (text: string) => {
-    accumulatedTokens += text;
-    onToken(text);
-  };
+  let streamed: ChatStreamResult | undefined;
+  let streamedConversationId = conversationId;
+  let complete = false;
 
   const processFrame = (frame: string) => {
     const parsed = decodeSseFrame(frame);
     if (!parsed) return;
     if (parsed.event === "error") {
-      let detail = parsed.data;
+      let detail = "The assistant could not complete this request.";
       try {
         const value = JSON.parse(parsed.data) as { detail?: string };
-        detail = value.detail ?? detail;
+        if (typeof value.detail === "string") detail = value.detail;
       } catch {
-        // Keep plain-text server error messages.
+        detail = parsed.data || detail;
       }
       throw new Error(detail);
+    }
+    if (parsed.event === "conversation") {
+      const payload = JSON.parse(parsed.data) as {
+        conversation_id?: unknown;
+      };
+      if (typeof payload.conversation_id === "string") {
+        streamedConversationId = payload.conversation_id;
+      }
+      return;
     }
     if (parsed.event === "token") {
       let tokenText = parsed.data;
@@ -246,28 +298,38 @@ export async function streamChat(
       } catch {
         // Token events are commonly plain text.
       }
-      emitToken(tokenText);
+      onText(tokenText);
       return;
     }
     if (parsed.event === "message") {
-      try {
-        const payload = JSON.parse(parsed.data) as Partial<ChatResult>;
-        if (typeof payload.response === "string") {
-          result = {
-            intent: payload.intent ?? "faq",
-            response: payload.response,
-            retrieved_context: payload.retrieved_context ?? [],
-            available_slots: payload.available_slots ?? [],
-          };
-          if (!result.response.startsWith(accumulatedTokens)) {
-            emitToken(result.response);
-          }
-        } else {
-          emitToken(parsed.data);
-        }
-      } catch {
-        emitToken(parsed.data);
+      const payload = JSON.parse(parsed.data) as {
+        conversation_id?: string;
+        message?: ConversationMessage;
+        result?: Partial<ChatResult>;
+      };
+      if (!payload.message || typeof payload.message.content !== "string") {
+        throw new Error("The assistant returned an invalid message");
       }
+      streamedConversationId = payload.conversation_id ?? streamedConversationId;
+      const result: ChatResult = {
+        intent: payload.result?.intent ?? "clarifying",
+        response: payload.message.content,
+        retrieved_context: payload.result?.retrieved_context ?? [],
+        available_slots: payload.result?.available_slots ?? [],
+        appointment_id: payload.result?.appointment_id,
+        awaiting_confirmation: payload.result?.awaiting_confirmation,
+        status: payload.result?.status,
+      };
+      streamed = {
+        conversation_id: streamedConversationId,
+        message: payload.message,
+        result,
+      };
+      onText(result.response);
+      return;
+    }
+    if (parsed.event === "done") {
+      complete = true;
     }
   };
 
@@ -277,7 +339,8 @@ export async function streamChat(
       buffer += decoder.decode(value, { stream: !done });
       let boundary = buffer.search(/\r?\n\r?\n/);
       while (boundary !== -1) {
-        const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)?.[0] ?? "\n\n";
+        const separator =
+          buffer.slice(boundary).match(/^\r?\n\r?\n/)?.[0] ?? "\n\n";
         const frame = buffer.slice(0, boundary);
         buffer = buffer.slice(boundary + separator.length);
         processFrame(frame);
@@ -290,12 +353,8 @@ export async function streamChat(
     reader.releaseLock();
   }
 
-  return (
-    result ?? {
-      intent: "clarifying",
-      response: accumulatedTokens,
-      retrieved_context: [],
-      available_slots: [],
-    }
-  );
+  if (!complete || !streamed) {
+    throw new Error("The assistant stream ended before it completed");
+  }
+  return streamed;
 }

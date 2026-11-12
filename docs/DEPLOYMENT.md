@@ -87,24 +87,21 @@ as a container; Amplify/Vercel do not use that Dockerfile.
 
 #### Required frontend/API integration before production
 
-The current frontend API client in `frontend/src/lib/api.ts` uses the literal
-base URL `http://localhost:8000`. That is for local development and will
-attempt to call the visitor's own computer in a deployed site. Before a
-production frontend build, make the API base configurable (for example via
-`import.meta.env.VITE_API_BASE_URL`) and set it to the public HTTPS API origin,
-or change the client to call a same-origin `/api` prefix and route that prefix
-through a reverse proxy.
+The frontend API client in `frontend/src/lib/api.ts` reads `VITE_API_URL` and
+falls back to `http://localhost:8000` for local development. Set `VITE_API_URL`
+at frontend build time to the public HTTPS API origin, or to `/api` for a
+same-origin reverse-proxy deployment.
 
 The current API endpoints are rooted at `/login`, `/chat`, `/appointments`,
 and so on. The supplied Nginx configuration proxies `/api/` and strips that
-prefix, so a same-origin deployment must make the frontend use `/api` as its
-base URL. The `VITE_API_BASE_URL` environment entry in the production Compose
-file is not read by the current API client and is not sufficient by itself.
+prefix. The production Compose configuration passes `VITE_API_URL=/api` into
+the frontend image build; static frontend hosting should instead use the
+public API origin.
 
-The backend currently allows CORS only from `http://localhost:5173`. Before
-using a separate Amplify/Vercel domain, make allowed origins configurable and
-allow only the production frontend origin(s) over HTTPS. Do not use wildcard
-origins for an authenticated application.
+The backend reads allowed origins from `CORS_ORIGINS`, defaulting to
+`http://localhost:5173` for development. Configure only the production
+frontend origin(s) over HTTPS for a separate Amplify/Vercel domain. Do not use
+wildcard origins for an authenticated application.
 
 ## CI/CD: build and push to ECR
 
@@ -158,6 +155,9 @@ logs.
 | `DOCTORLY_DATABASE_URL` | SQLAlchemy URL to the private RDS instance, using the `postgresql+psycopg` driver |
 | `DOCTORLY_JWT_SECRET_KEY` | Unique random signing secret; at least 32 bytes |
 | `LLM_PROVIDER`, `LLM_MODEL` | Model provider and model identifier; current default is Google / `gemini-1.5-flash` |
+| `DOCTORLY_LLM_TIMEOUT_SECONDS` | Per-request model timeout, in seconds |
+| `DOCTORLY_HOSPITAL_TIMEZONE` | Hospital timezone used to interpret booking dates and times |
+| `CORS_ORIGINS` | Comma-separated allowed browser origins |
 | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Gemini credential, if Google is selected |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` | Optional tracing configuration |
 | `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional OpenTelemetry service name and OTLP export endpoint |
@@ -192,7 +192,9 @@ application replica at startup.
 Recommended release sequence:
 
 1. Build, scan, and push immutable backend/frontend image tags.
-2. Run the migration task and require it to succeed.
+2. Run the migration task and require it to succeed. The conversation/checkpoint
+   migration must be applied before the new API starts; startup checks the
+   checkpoint schema but does not create or alter it.
 3. Deploy the backend image and wait for health checks.
 4. Deploy the frontend with its production API base and route fallback.
 5. Smoke-test `/health`, `/health/ready`, sign-in, patient booking, and staff

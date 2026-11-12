@@ -1,6 +1,7 @@
 from collections.abc import Callable
 
 from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy.orm import Session
 
@@ -32,7 +33,9 @@ def _route_initial_message(state: AgentState) -> str:
     )
     if human_message is None or not isinstance(human_message.content, str):
         raise ValueError("Agent state must include a text human message")
-    return "emergency" if is_emergency(human_message.content) else "router"
+    if is_emergency(human_message.content):
+        return "emergency"
+    return "booking" if state.get("booking_active") else "router"
 
 
 def build_patient_support_graph(
@@ -40,6 +43,7 @@ def build_patient_support_graph(
     session_factory: SessionFactory = SessionLocal,
     router_model: StructuredRouter | None = None,
     retrieval_factory: Callable[[Session], RetrievalService] = RetrievalService,
+    checkpointer: BaseCheckpointSaver | None = None,
 ):
     builder = StateGraph(AgentState)
     builder.add_node("emergency_node", emergency_node)
@@ -50,7 +54,11 @@ def build_patient_support_graph(
     builder.add_conditional_edges(
         START,
         _route_initial_message,
-        {"emergency": "emergency_node", "router": "router_node"},
+        {
+            "emergency": "emergency_node",
+            "router": "router_node",
+            "booking": "booking_node",
+        },
     )
     builder.add_conditional_edges(
         "router_node",
@@ -69,7 +77,7 @@ def build_patient_support_graph(
         "clarifying_node",
     ):
         builder.add_edge(node_name, END)
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer)
 
 
 patient_support_graph = build_patient_support_graph()

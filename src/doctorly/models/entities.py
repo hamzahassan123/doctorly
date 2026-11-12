@@ -14,6 +14,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     func,
@@ -158,6 +159,10 @@ class Appointment(TimestampMixin, Base):
             sqlite_where=text("status IN ('pending_approval', 'confirmed')"),
         ),
         Index("ix_appointments_patient_status", "patient_id", "status"),
+        UniqueConstraint(
+            "booking_request_id",
+            name="uq_appointments_booking_request_id",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
@@ -171,6 +176,7 @@ class Appointment(TimestampMixin, Base):
         ForeignKey("availability_slots.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    booking_request_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
     status: Mapped[AppointmentStatus] = mapped_column(
         Enum(
             AppointmentStatus,
@@ -255,3 +261,72 @@ class FAQDocument(TimestampMixin, Base):
         "metadata", JSON, nullable=False, default=dict, server_default=text("'{}'")
     )
     embedding: Mapped[list[float]] = mapped_column(Vector(384), nullable=False)
+
+
+class Conversation(TimestampMixin, Base):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        Index("ix_conversations_patient_updated_at", "patient_id", "updated_at"),
+        CheckConstraint(
+            "review_status IN ('active', 'pending_review')",
+            name="valid_review_status",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    patient_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey("patient_profiles.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    thread_id: Mapped[UUID] = mapped_column(
+        Uuid, nullable=False, unique=True, default=uuid4
+    )
+    title: Mapped[str | None] = mapped_column(String(160))
+    review_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="active", server_default="active"
+    )
+    active_turn_id: Mapped[UUID | None] = mapped_column(Uuid)
+    active_turn_until: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    messages: Mapped[list[ConversationMessage]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        order_by="ConversationMessage.created_at",
+    )
+
+
+class ConversationMessage(Base):
+    __tablename__ = "conversation_messages"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('user', 'assistant', 'staff')",
+            name="valid_message_role",
+        ),
+        UniqueConstraint(
+            "conversation_id",
+            "client_message_id",
+            name="uq_conversation_client_message",
+        ),
+        Index(
+            "ix_conversation_messages_conversation_created_at",
+            "conversation_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    conversation_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    client_message_id: Mapped[UUID | None] = mapped_column(Uuid)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSON, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, server_default=func.now()
+    )
+    conversation: Mapped[Conversation] = relationship(back_populates="messages")
