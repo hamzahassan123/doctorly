@@ -154,7 +154,7 @@ logs.
 |---|---|
 | `DOCTORLY_DATABASE_URL` | SQLAlchemy URL to the private RDS instance, using the `postgresql+psycopg` driver |
 | `DOCTORLY_JWT_SECRET_KEY` | Unique random signing secret; at least 32 bytes |
-| `LLM_PROVIDER`, `LLM_MODEL` | Model provider and model identifier; current default is Google / `gemini-1.5-flash` |
+| `LLM_PROVIDER`, `LLM_MODEL` | Model provider and supported model identifier |
 | `DOCTORLY_LLM_TIMEOUT_SECONDS` | Per-request model timeout, in seconds |
 | `DOCTORLY_HOSPITAL_TIMEZONE` | Hospital timezone used to interpret booking dates and times |
 | `CORS_ORIGINS` | Comma-separated allowed browser origins |

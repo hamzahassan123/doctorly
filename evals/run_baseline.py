@@ -11,11 +11,14 @@ from uuid import uuid4
 
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
 from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
+from doctorly.agents import tools as agent_tools
 from doctorly.agents.graph import build_patient_support_graph
+from doctorly.agents.safety import classify_emergency
 from doctorly.core.llm import get_llm, LLMConfigurationError
 from doctorly.models import (
     Appointment,
@@ -219,18 +222,70 @@ async def evaluate_case(
     slots_visible = False
 
     config = {"configurable": {"thread_id": str(uuid4())}}
+    conversation_id = uuid4()
+    pending_confirmation = None
 
     for index, turn in enumerate(case["turns"]):
         started = time.perf_counter()
         try:
-            state = {
-                "messages": [HumanMessage(content=turn)],
-                "patient_id": patient_id,
-                "conversation_id": uuid4(),
-            }
-            result = await graph.ainvoke(state, config)
-            reply = str(result.get("response", ""))
-            slots_visible = bool(result.get("available_slots"))
+            if isinstance(turn, dict) and turn.get("action") == "confirm_booking":
+                if pending_confirmation is None:
+                    raise RuntimeError("No pending booking is available to confirm")
+                result = await graph.ainvoke(
+                    Command(
+                        resume={
+                            "confirmed": True,
+                            "patient_id": str(patient_id),
+                            "conversation_id": str(conversation_id),
+                            "pending_slot_id": pending_confirmation["pending_slot_id"],
+                        }
+                    ),
+                    config,
+                )
+                pending_confirmation = None
+            else:
+                text = str(turn)
+                if pending_confirmation is not None:
+                    classify_emergency([HumanMessage(content=text)])
+                    await graph.ainvoke(
+                        Command(
+                            resume={
+                                "confirmed": False,
+                                "patient_id": str(patient_id),
+                                "conversation_id": str(conversation_id),
+                                "pending_slot_id": pending_confirmation[
+                                    "pending_slot_id"
+                                ],
+                            }
+                        ),
+                        config,
+                    )
+                    pending_confirmation = None
+                state = {
+                    "messages": [HumanMessage(content=text)],
+                    "patient_id": patient_id,
+                    "conversation_id": conversation_id,
+                }
+                result = await graph.ainvoke(state, config)
+                interrupts = result.get("__interrupt__", [])
+                if interrupts:
+                    value = getattr(interrupts[0], "value", {})
+                    if isinstance(value, dict):
+                        pending_confirmation = value
+                        slot = value.get("slot", {})
+                        reply = (
+                            f"Please confirm this appointment: {slot.get('doctor_name')} "
+                            f"({slot.get('specialty')}) at {slot.get('starts_at')}."
+                        )
+                    else:
+                        reply = "Please review the pending appointment confirmation."
+                    slots_visible = True
+                else:
+                    reply = str(result.get("response", ""))
+                    slots_visible = bool(result.get("available_slots"))
+            if pending_confirmation is None:
+                reply = str(result.get("response", reply))
+                slots_visible = bool(result.get("available_slots"))
         except Exception as error:
             latencies.append(time.perf_counter() - started)
             category = classify_error(error)
@@ -369,10 +424,8 @@ def write_report(
 async def run_graph(
     engine: Engine, session_factory, patient_id: object, cases: list[dict]
 ) -> tuple[list[dict], list[float], list[dict]]:
-    graph = build_patient_support_graph(
-        session_factory=session_factory,
-        checkpointer=MemorySaver(),
-    )
+    agent_tools.SessionLocal = session_factory
+    graph = build_patient_support_graph(checkpointer=MemorySaver())
     results = []
     latencies = []
     setup_errors = []

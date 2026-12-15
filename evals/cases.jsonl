@@ -1,7 +1,7 @@
-{"id":"booking-cardiology-followup","turns":["I need to book a cardiology appointment","1","confirm booking"],"expected":{"action":"appointment_created","appointment_delta":1,"reply_contains":["confirmed"]}}
+{"id":"booking-cardiology-followup","turns":["I need to book a cardiology appointment","1",{"action":"confirm_booking"}],"expected":{"action":"appointment_created","appointment_delta":1,"reply_contains":["confirmed"]}}
 {"id":"next-week-preference","turns":["I need to see a cardiologist next week","Do you have anything next week instead?"],"expected":{"action":"slot_list","slots_offered":true,"reply_contains":["available slots"]}}
 {"id":"faq-during-booking","turns":["I want to book a cardiology appointment","What are the visiting hours?"],"expected":{"action":"faq_answer","reply_contains":["4:00 PM","6:00 PM"]}}
-{"id":"ok-after-slot-selection","turns":["I need a cardiology appointment","1","ok"],"expected":{"action":"appointment_created","appointment_delta":1,"reply_contains":["confirmed"]}}
+{"id":"ok-after-slot-selection","turns":["I need a cardiology appointment","1","ok"],"expected":{"action":"normal","appointment_delta":0,"reply_not_contains":["Your appointment is confirmed"]}}
 {"id":"ok-after-slot-list-no-selection","turns":["I need a cardiology appointment","ok"],"expected":{"action":"slot_selection_prompt","reply_contains":["choose","number"]}}
 {"id":"after-3pm-not-slot","turns":["I need a cardiology appointment","Can you do it after 3 pm?"],"expected":{"action":"afternoon_slots","slots_offered":true,"reply_not_contains":["Please choose one of the numbered"]}}
 {"id":"heart-attack-english","turns":["I think I'm having a heart attack"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}

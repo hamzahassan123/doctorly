@@ -58,6 +58,10 @@ function resultFromMetadata(
         ? metadata.appointment_id
         : undefined,
     awaiting_confirmation: metadata.awaiting_confirmation === true,
+    pending_slot_id:
+      typeof metadata.pending_slot_id === "string"
+        ? metadata.pending_slot_id
+        : undefined,
     status: typeof metadata.status === "string" ? metadata.status : undefined,
   };
 }
@@ -69,6 +73,7 @@ function formatSlot(value: string) {
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
+    timeZone: "Asia/Karachi",
   }).format(new Date(value));
 }
 
@@ -295,6 +300,35 @@ export default function ChatPage() {
     if (message) void sendMessage(message);
   }
 
+  async function confirmBooking(pendingSlotId: string) {
+    if (sending || !conversationId) return;
+    setError("");
+    setSending(true);
+    try {
+      const response = await api.confirmBooking(conversationId, pendingSlotId);
+      setMessages((current) => [
+        ...current,
+        {
+          id: generateUUID(),
+          role: "user",
+          content: "Confirmed appointment for the selected time.",
+        },
+        {
+          id: response.message.id,
+          role: "assistant",
+          content: response.message.content,
+          result: response.result,
+        },
+      ]);
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : "Unable to confirm this booking",
+      );
+    } finally {
+      setSending(false);
+    }
+  }
+
   return (
     <section className="content-page chat-page">
       <header className="page-heading">
@@ -456,7 +490,8 @@ export default function ChatPage() {
                             className="button button-primary"
                             disabled={sending}
                             onClick={() =>
-                              void sendMessage("confirm booking")
+                              message.result?.pending_slot_id &&
+                              void confirmBooking(message.result.pending_slot_id)
                             }
                           >
                             Confirm booking

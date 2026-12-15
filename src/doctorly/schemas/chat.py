@@ -35,6 +35,11 @@ class ConversationMessageCreate(ApiSchema):
     message: str = Field(min_length=1, max_length=4000)
 
 
+class BookingConfirmationRequest(ApiSchema):
+    client_message_id: UUID
+    pending_slot_id: UUID
+
+
 class ConversationMessageRead(ApiSchema):
     id: UUID
     role: Literal["user", "assistant", "staff"]

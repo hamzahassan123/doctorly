@@ -4,15 +4,18 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import MemorySaver
 from sse_starlette.sse import AppStatus
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from doctorly.agents import tools as agent_tools
 from doctorly.agents.graph import build_patient_support_graph
 from doctorly.api.routes import chat as chat_route
 from doctorly.core.config import get_settings
@@ -30,7 +33,7 @@ from doctorly.models import (
     User,
     UserRole,
 )
-from doctorly.schemas.agent import RouteDecision
+from doctorly.repositories.conversations import ConversationRepository
 
 
 @pytest.fixture
@@ -347,9 +350,12 @@ def test_classifier_failure_returns_fixed_safety_reply_with_caution(
             self.calls += 1
             raise RuntimeError("simulated classifier outage")
 
-    class FakeRouter:
+    class FakeAgentModel:
+        def bind_tools(self, _tools):
+            return self
+
         def invoke(self, _messages):
-            return RouteDecision(intent="faq", confidence=0.4)
+            return AIMessage(content="Could you clarify your request?")
 
     async def workflow() -> None:
         AppStatus.should_exit_event = asyncio.Event()
@@ -373,7 +379,7 @@ def test_classifier_failure_returns_fixed_safety_reply_with_caution(
 
         classifier = FakeClassifier()
         graph = build_patient_support_graph(
-            router_model=FakeRouter(), emergency_classifier=classifier
+            agent_model=FakeAgentModel(), emergency_classifier=classifier
         )
         monkeypatch.setattr(app.state, "patient_support_graph", graph, raising=False)
         response = await api_client.post(
@@ -564,9 +570,18 @@ def test_pending_review_emergency_reply_is_persisted_without_resuming_review(
         assert response.status_code == 200
         assert "You deserve support" in response.text
         assert "آپ مدد اور توجہ کے مستحق ہیں" in response.text
-        assert "Please tell someone you trust how you are feeling right now." in response.text
-        assert "براہِ کرم ابھی کسی قابلِ اعتماد شخص کو بتائیں کہ آپ کیسا محسوس کر رہے ہیں۔" in response.text
-        assert "Your appointment or booking can wait until you are safe." not in response.text
+        assert (
+            "Please tell someone you trust how you are feeling right now."
+            in response.text
+        )
+        assert (
+            "براہِ کرم ابھی کسی قابلِ اعتماد شخص کو بتائیں کہ آپ کیسا محسوس کر رہے ہیں۔"
+            in response.text
+        )
+        assert (
+            "Your appointment or booking can wait until you are safe."
+            not in response.text
+        )
         assert "051-111-555-911" in response.text
         assert classifier.calls == 1
 
@@ -644,5 +659,270 @@ def test_chat_graph_config_uses_server_request_id_and_hashed_user(
         )
         assert UUID(metadata["request_id"])
         assert "private patient text" not in repr(captured)
+
+    asyncio.run(workflow())
+
+
+def test_typed_change_during_pending_confirmation_screens_then_discards_booking(
+    api_client: AsyncClient,
+    api_engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doctorly.schemas.agent import EmergencyDecision
+
+    events: list[str] = []
+    bookings: list[UUID] = []
+
+    class FakeClassifier:
+        def invoke(self, _messages):
+            events.append("safety")
+            return EmergencyDecision(is_emergency=False, category=None)
+
+    class FakeModel:
+        def __init__(self):
+            self.responses = [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "find_slots",
+                            "args": {"specialty": "Cardiology"},
+                            "id": "find-first",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(content="Choose one of these available times."),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "book_appointment",
+                            "args": {"slot_id": "will-be-replaced"},
+                            "id": "book-slot",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "find_slots",
+                            "args": {
+                                "start_date": "2026-12-21",
+                                "end_date": "2026-12-27",
+                            },
+                            "id": "find-next-week",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(content="I checked for options next week."),
+            ]
+
+        def bind_tools(self, _tools):
+            return self
+
+        def invoke(self, _messages):
+            events.append("model")
+            return self.responses.pop(0)
+
+    class FakeBookingService:
+        def __init__(self, _session):
+            pass
+
+        def book(self, _patient, requested_slot_id, *, booking_request_id):
+            bookings.append(requested_slot_id)
+            return SimpleNamespace(
+                id=UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+                availability_slot=SimpleNamespace(starts_at=datetime.now(UTC)),
+            )
+
+    async def workflow() -> None:
+        AppStatus.should_exit_event = asyncio.Event()
+        doctor_id, _slot_id = add_future_slot(api_engine)
+        response = await api_client.post(
+            "/register",
+            json={
+                "email": "pending-booking@example.com",
+                "password": "secure-test-password-10",
+                "full_name": "Pending Booking Patient",
+            },
+        )
+        login = await api_client.post(
+            "/login",
+            json={
+                "email": "pending-booking@example.com",
+                "password": "secure-test-password-10",
+            },
+        )
+        assert response.status_code == 201
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        conversation_response = await api_client.post(
+            "/conversations", headers=headers, json={}
+        )
+        conversation_id = conversation_response.json()["id"]
+
+        monkeypatch.setattr(
+            agent_tools,
+            "SessionLocal",
+            lambda: Session(api_engine, expire_on_commit=False),
+        )
+        monkeypatch.setattr(agent_tools, "BookingService", FakeBookingService)
+        model = FakeModel()
+        classifier = FakeClassifier()
+        graph = build_patient_support_graph(
+            agent_model=model,
+            emergency_classifier=classifier,
+            checkpointer=MemorySaver(),
+        )
+        monkeypatch.setattr(app.state, "patient_support_graph", graph, raising=False)
+        monkeypatch.setattr(
+            app.state, "emergency_classifier", classifier, raising=False
+        )
+
+        first = await api_client.post(
+            f"/conversations/{conversation_id}/messages",
+            headers=headers,
+            json={
+                "client_message_id": "10000000-0000-0000-0000-000000000001",
+                "message": "Find a cardiologist",
+            },
+        )
+        assert first.status_code == 200
+        selected_slot = json.loads(
+            next(
+                line[6:]
+                for line in first.text.splitlines()
+                if line.startswith("data: ")
+            )
+        )["result"]["available_slots"][0]
+        assert selected_slot["doctor_id"] == str(doctor_id)
+        model.responses[0].tool_calls[0]["args"]["slot_id"] = selected_slot["id"]
+
+        picked = await api_client.post(
+            f"/conversations/{conversation_id}/messages",
+            headers=headers,
+            json={
+                "client_message_id": "10000000-0000-0000-0000-000000000002",
+                "message": "option 1",
+            },
+        )
+        assert picked.status_code == 200
+        picked_payload = json.loads(
+            next(
+                line[6:]
+                for line in picked.text.splitlines()
+                if line.startswith("data: ")
+            )
+        )
+        assert picked_payload["result"]["awaiting_confirmation"] is True
+        assert picked_payload["result"]["pending_slot_id"] == selected_slot["id"]
+        assert bookings == []
+
+        events.clear()
+        changed = await api_client.post(
+            f"/conversations/{conversation_id}/messages",
+            headers=headers,
+            json={
+                "client_message_id": "10000000-0000-0000-0000-000000000003",
+                "message": "anything next week instead?",
+            },
+        )
+        assert changed.status_code == 200
+        assert "I checked for options next week." in changed.text
+        assert bookings == []
+        assert events[0] == "safety"
+        assert events.index("safety", 1) < events.index("model")
+
+    asyncio.run(workflow())
+
+
+def test_booking_confirmation_endpoint_resumes_only_matching_pending_slot(
+    api_client: AsyncClient,
+    api_engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def workflow() -> None:
+        AppStatus.should_exit_event = asyncio.Event()
+        registration = await api_client.post(
+            "/register",
+            json={
+                "email": "confirmation-patient@example.com",
+                "password": "secure-test-password-11",
+                "full_name": "Confirmation Patient",
+            },
+        )
+        login = await api_client.post(
+            "/login",
+            json={
+                "email": "confirmation-patient@example.com",
+                "password": "secure-test-password-11",
+            },
+        )
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        created = await api_client.post("/conversations", headers=headers, json={})
+        conversation_id = UUID(created.json()["id"])
+        pending_slot_id = uuid4()
+        with Session(api_engine) as session:
+            conversation = session.get(Conversation, conversation_id)
+            assert conversation is not None
+            ConversationRepository(session).add_assistant_message(
+                conversation_id,
+                uuid4(),
+                "Please confirm this appointment.",
+                {
+                    "intent": "booking",
+                    "awaiting_confirmation": True,
+                    "pending_slot_id": str(pending_slot_id),
+                    "available_slots": [{"id": str(pending_slot_id)}],
+                },
+            )
+            session.commit()
+
+        captured: dict[str, object] = {}
+
+        class FakeGraph:
+            async def astream(self, input_state, *, config, stream_mode):
+                captured["input"] = input_state
+                yield {
+                    "finish": {
+                        "intent": "booking",
+                        "response": "Your appointment is confirmed.",
+                        "appointment_id": "appointment-test-id",
+                        "available_slots": [],
+                        "retrieved_context": [],
+                    }
+                }
+
+        monkeypatch.setattr(
+            app.state, "patient_support_graph", FakeGraph(), raising=False
+        )
+        wrong_slot = await api_client.post(
+            f"/conversations/{conversation_id}/booking-confirmation",
+            headers=headers,
+            json={
+                "client_message_id": "10000000-0000-0000-0000-000000000004",
+                "pending_slot_id": str(uuid4()),
+            },
+        )
+        assert wrong_slot.status_code == 409
+
+        confirmed = await api_client.post(
+            f"/conversations/{conversation_id}/booking-confirmation",
+            headers=headers,
+            json={
+                "client_message_id": "10000000-0000-0000-0000-000000000005",
+                "pending_slot_id": str(pending_slot_id),
+            },
+        )
+        assert confirmed.status_code == 200
+        assert "Your appointment is confirmed." in confirmed.text
+        resume = captured["input"].resume
+        assert resume["confirmed"] is True
+        assert resume["patient_id"] == registration.json()["id"]
+        assert resume["conversation_id"] == str(conversation_id)
+        assert resume["pending_slot_id"] == str(pending_slot_id)
 
     asyncio.run(workflow())

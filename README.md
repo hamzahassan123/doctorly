@@ -123,12 +123,11 @@ tests/
    API, database, and Redis. Apply migrations with
    `docker compose exec api alembic upgrade head`.
 
-4. Configure an LLM provider for non-emergency chat. Defaults are
-   `LLM_PROVIDER=google` and `LLM_MODEL=gemini-1.5-flash`; supply
-   `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Emergency phrase detection and the
-   fixed emergency response do not require a provider key. OpenAI and Groq
-   keys are also represented in the settings, but their LangChain integrations
-   must be added before selecting those providers.
+4. Configure a currently supported model with `LLM_PROVIDER=google` and
+  `LLM_MODEL`, then supply `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Emergency
+  phrase detection and the fixed emergency response do not require a provider
+  key. OpenAI and Groq keys are also represented in the settings, but their
+  LangChain integrations must be added before selecting those providers.
 
 5. To seed the hospital FAQ knowledge base, after migrations:
 

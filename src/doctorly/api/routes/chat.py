@@ -7,12 +7,13 @@ from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.types import Command
 from sse_starlette.event import ServerSentEvent
 from sse_starlette.sse import EventSourceResponse
 from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
-from doctorly.agents.graph import patient_support_graph
+from doctorly.agents.graph import PROMPT_VERSION, patient_support_graph
 from doctorly.agents.safety import (
     classify_emergency,
     classifier_caution,
@@ -24,6 +25,7 @@ from doctorly.db.session import get_session
 from doctorly.models import Conversation, ConversationMessage, User
 from doctorly.repositories.conversations import ConversationRepository
 from doctorly.schemas.chat import (
+    BookingConfirmationRequest,
     ChatRequest,
     ConversationCreate,
     ConversationDetail,
@@ -74,12 +76,25 @@ def _result_from_update(update_data: dict[str, object]) -> dict[str, object] | N
     return None
 
 
+def _pending_confirmation_slot(conversation: Conversation) -> str | None:
+    for message in reversed(conversation.messages):
+        if message.role == "assistant":
+            metadata = message.metadata_json
+            if metadata.get("awaiting_confirmation") is True:
+                slot_id = metadata.get("pending_slot_id")
+                return slot_id if isinstance(slot_id, str) else None
+            return None
+    return None
+
+
 async def _run_graph(
     request: Request,
     conversation: Conversation,
     patient: User,
     client_message_id: UUID,
     message: str,
+    *,
+    resume: dict[str, object] | None = None,
 ) -> tuple[dict[str, object] | None, bool]:
     graph = graph_for_request(request)
     request_id = str(uuid4())
@@ -90,13 +105,18 @@ async def _run_graph(
             "request_id": request_id,
             "conversation_id": str(conversation.id),
             "hashed_user_id": hashed_user_id,
+            "prompt_version": PROMPT_VERSION,
         },
     }
-    input_state = {
-        "messages": [HumanMessage(content=message, id=str(client_message_id))],
-        "patient_id": patient.id,
-        "conversation_id": conversation.id,
-    }
+    input_state = (
+        Command(resume=resume)
+        if resume is not None
+        else {
+            "messages": [HumanMessage(content=message, id=str(client_message_id))],
+            "patient_id": patient.id,
+            "conversation_id": conversation.id,
+        }
+    )
     final_output: dict[str, object] | None = None
     interrupted = False
     safety_caution_needed = False
@@ -113,6 +133,29 @@ async def _run_graph(
             return None, False
         if "__interrupt__" in update_data:
             interrupted = True
+            interrupt_items = update_data.get("__interrupt__", [])
+            for item in (
+                interrupt_items if isinstance(interrupt_items, (list, tuple)) else []
+            ):
+                value = getattr(item, "value", None)
+                if (
+                    isinstance(value, dict)
+                    and value.get("type") == "patient_booking_confirmation"
+                ):
+                    slot = value.get("slot")
+                    slot_id = value.get("pending_slot_id")
+                    if isinstance(slot, dict) and isinstance(slot_id, str):
+                        final_output = {
+                            "intent": "booking",
+                            "response": (
+                                f"Please confirm this appointment: {slot.get('doctor_name')} "
+                                f"({slot.get('specialty')}) at {slot.get('starts_at')} "
+                                "Asia/Karachi time. Nothing is booked until you press Confirm."
+                            ),
+                            "available_slots": [slot],
+                            "awaiting_confirmation": True,
+                            "pending_slot_id": slot_id,
+                        }
         final_output = _result_from_update(update_data) or final_output
     if safety_caution_needed and final_output is None:
         final_output = {}
@@ -290,6 +333,15 @@ async def _stream_message(
 
             return EventSourceResponse(replay())
 
+    pending_slot_id = _pending_confirmation_slot(conversation)
+    safety_history = [
+        HumanMessage(content=item.content)
+        if item.role == "user"
+        else AIMessage(content=item.content)
+        for item in conversation.messages[-7:]
+    ]
+    safety_history.append(HumanMessage(content=message))
+
     if not _acquire_turn(session, conversation, client_message_id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -316,6 +368,26 @@ async def _stream_message(
                 patient_id=patient.id,
                 thread_id=thread_id,
             )
+            if pending_slot_id is not None:
+                # The pending graph task cannot accept a new message until its
+                # booking tool is explicitly declined. Screen the typed turn first.
+                classify_emergency(
+                    safety_history,
+                    classifier=getattr(request.app.state, "emergency_classifier", None),
+                )
+                await _run_graph(
+                    request,
+                    conversation_for_graph,
+                    patient,
+                    client_message_id,
+                    "",
+                    resume={
+                        "confirmed": False,
+                        "patient_id": str(patient.id),
+                        "conversation_id": str(conversation_id),
+                        "pending_slot_id": pending_slot_id,
+                    },
+                )
             output, interrupted = await _run_graph(
                 request,
                 conversation_for_graph,
@@ -326,18 +398,7 @@ async def _stream_message(
             if await request.is_disconnected():
                 return
 
-            if interrupted:
-                response_text = (
-                    "I’ve requested staff review before booking. No appointment "
-                    "will be created until staff review is complete."
-                )
-                result: dict[str, object] = {
-                    "intent": "booking",
-                    "retrieved_context": [],
-                    "available_slots": [],
-                    "status": "pending_review",
-                }
-            elif output is not None:
+            if output is not None:
                 response_text = str(output["response"])
                 result = {
                     "intent": output.get("intent", "clarifying"),
@@ -350,6 +411,10 @@ async def _stream_message(
                     result["appointment_id"] = output["appointment_id"]
                 if "awaiting_confirmation" in output:
                     result["awaiting_confirmation"] = output["awaiting_confirmation"]
+                if "pending_slot_id" in output:
+                    result["pending_slot_id"] = output["pending_slot_id"]
+                if interrupted:
+                    result["status"] = "awaiting_confirmation"
                 if output.get("emergency_category"):
                     result["category"] = output["emergency_category"]
             else:
@@ -377,7 +442,9 @@ async def _stream_message(
                 else:
                     stored_message = prior
                 stored_conversation.review_status = (
-                    "pending_review" if interrupted else "active"
+                    "pending_review"
+                    if result.get("status") == "pending_review"
+                    else "active"
                 )
                 stored_conversation.updated_at = datetime.now(UTC)
                 stored_conversation.active_turn_id = None
@@ -513,6 +580,141 @@ async def send_conversation_message(
         request.client_message_id,
         request.message,
     )
+
+
+@router.post("/conversations/{conversation_id}/booking-confirmation")
+async def confirm_conversation_booking(
+    conversation_id: UUID,
+    request: BookingConfirmationRequest,
+    http_request: Request,
+    patient: User = Depends(require_patient),
+    session: Session = Depends(get_session),
+) -> EventSourceResponse:
+    conversation = ConversationRepository(session).get_for_patient(
+        conversation_id, patient.id
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    pending_slot_id = _pending_confirmation_slot(conversation)
+    if pending_slot_id != str(request.pending_slot_id):
+        raise HTTPException(
+            status_code=409, detail="This booking confirmation is no longer pending"
+        )
+
+    repository = ConversationRepository(session)
+    confirmation_text = "Confirmed appointment for the selected time."
+    existing_user = repository.get_message_by_client_id(
+        conversation_id, request.client_message_id
+    )
+    if existing_user is not None and existing_user.content != confirmation_text:
+        raise HTTPException(
+            status_code=409, detail="This message identifier was already used"
+        )
+    assistant_id = _assistant_message_id(conversation_id, request.client_message_id)
+    if existing_user is not None:
+        existing_assistant = repository.get_message_by_id(conversation_id, assistant_id)
+        if existing_assistant is not None:
+            return _stored_message_stream(
+                conversation_id, existing_assistant, existing_assistant.metadata_json
+            )
+    if not _acquire_turn(session, conversation, request.client_message_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Another message is being processed for this conversation",
+        )
+    if existing_user is None:
+        repository.add_user_message(
+            conversation_id,
+            request.client_message_id,
+            confirmation_text,
+        )
+    thread_id = conversation.thread_id
+    conversation.updated_at = datetime.now(UTC)
+    session.commit()
+    session.close()
+
+    async def event_generator():
+        completed = False
+        try:
+            conversation_for_graph = Conversation(
+                id=conversation_id,
+                patient_id=patient.id,
+                thread_id=thread_id,
+            )
+            output, interrupted = await _run_graph(
+                http_request,
+                conversation_for_graph,
+                patient,
+                request.client_message_id,
+                "",
+                resume={
+                    "confirmed": True,
+                    "patient_id": str(patient.id),
+                    "conversation_id": str(conversation_id),
+                    "pending_slot_id": str(request.pending_slot_id),
+                },
+            )
+            if interrupted or output is None:
+                raise RuntimeError("The confirmed booking did not complete")
+            response_text = str(
+                output.get("response", "The booking request completed.")
+            )
+            result: dict[str, object] = {
+                "intent": output.get("intent", "booking"),
+                "retrieved_context": output.get("retrieved_context", []),
+                "available_slots": output.get("available_slots", []),
+            }
+            for key in ("appointment_id", "awaiting_confirmation", "pending_slot_id"):
+                if key in output:
+                    result[key] = output[key]
+
+            with Session(bind=session.get_bind()) as write_session:
+                write_repository = ConversationRepository(write_session)
+                stored_conversation = write_repository.get_by_id(conversation_id)
+                if stored_conversation is None:
+                    raise RuntimeError("Conversation disappeared during processing")
+                stored_message = write_repository.add_assistant_message(
+                    conversation_id,
+                    assistant_id,
+                    response_text,
+                    result,
+                )
+                stored_conversation.review_status = "active"
+                stored_conversation.updated_at = datetime.now(UTC)
+                stored_conversation.active_turn_id = None
+                stored_conversation.active_turn_until = None
+                write_session.commit()
+                write_session.refresh(stored_message)
+                payload = _message_payload(stored_message)
+            yield _sse(
+                "message",
+                {
+                    "conversation_id": str(conversation_id),
+                    "message": payload,
+                    "result": result,
+                },
+            )
+            yield _sse("done", {"status": "complete"})
+            completed = True
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.error(
+                "Booking confirmation failed",
+                extra={
+                    "conversation_id": str(conversation_id),
+                    "error_type": type(error).__name__,
+                },
+            )
+            yield _sse(
+                "error",
+                {"detail": "The booking could not be confirmed. Please try again."},
+            )
+        finally:
+            if not completed:
+                _release_turn(session, conversation_id)
+
+    return EventSourceResponse(event_generator(), send_timeout=45)
 
 
 @router.post("/chat")

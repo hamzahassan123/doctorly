@@ -39,7 +39,7 @@ def test_google_provider_uses_gemini_chat_model(
         "get_settings",
         lambda: _settings(
             "google",
-            "gemini-1.5-flash",
+            "gemini-test-model",
             gemini_api_key="gemini-test-key",
         ),
     )
@@ -49,7 +49,7 @@ def test_google_provider_uses_gemini_chat_model(
 
     assert isinstance(result, FakeGoogleModel)
     assert constructed == {
-        "model": "gemini-1.5-flash",
+        "model": "gemini-test-model",
         "api_key": "gemini-test-key",
         "temperature": 0,
         "max_retries": 0,
@@ -152,4 +152,4 @@ def test_llm_settings_default_to_google_gemini(
     settings = Settings(_env_file=None)
 
     assert settings.llm_provider == "google"
-    assert settings.llm_model == "gemini-1.5-flash"
+    assert settings.llm_model

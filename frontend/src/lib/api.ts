@@ -62,6 +62,7 @@ export interface ChatResult {
   available_slots: Array<Record<string, string>>;
   appointment_id?: string;
   awaiting_confirmation?: boolean;
+  pending_slot_id?: string;
   status?: string;
 }
 
@@ -182,6 +183,8 @@ export const api = {
     }),
   conversation: (id: string) =>
     apiRequest<ConversationDetail>(`/conversations/${id}`),
+  confirmBooking: (conversationId: string, pendingSlotId: string) =>
+    streamBookingConfirmation(conversationId, generateClientMessageId(), pendingSlotId),
   updateStaffAppointment: (
     id: string,
     changes: { status?: AppointmentStatus; is_flagged?: boolean },
@@ -191,6 +194,10 @@ export const api = {
       body: JSON.stringify(changes),
     }),
 };
+
+function generateClientMessageId(): string {
+  return crypto.randomUUID();
+}
 
 function decodeSseFrame(
   frame: string,
@@ -318,6 +325,7 @@ export async function streamConversationMessage(
         available_slots: payload.result?.available_slots ?? [],
         appointment_id: payload.result?.appointment_id,
         awaiting_confirmation: payload.result?.awaiting_confirmation,
+        pending_slot_id: payload.result?.pending_slot_id,
         status: payload.result?.status,
       };
       streamed = {
@@ -357,4 +365,75 @@ export async function streamConversationMessage(
     throw new Error("The assistant stream ended before it completed");
   }
   return streamed;
+}
+
+export async function streamBookingConfirmation(
+  conversationId: string,
+  clientMessageId: string,
+  pendingSlotId: string,
+): Promise<ChatStreamResult> {
+  const token = tokenStorage.get();
+  const response = await fetch(
+    `${API_BASE_URL}/conversations/${conversationId}/booking-confirmation`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        client_message_id: clientMessageId,
+        pending_slot_id: pendingSlotId,
+      }),
+    },
+  );
+  if (!response.ok) throw new ApiError(await errorMessage(response), response.status);
+  if (!response.body) throw new Error("Chat stream response has no body");
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result: ChatStreamResult | undefined;
+  for (;;) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    let boundary = buffer.search(/\r?\n\r?\n/);
+    while (boundary !== -1) {
+      const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)?.[0] ?? "\n\n";
+      const frame = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + separator.length);
+      const parsed = decodeSseFrame(frame);
+      if (parsed?.event === "error") {
+        const payload = JSON.parse(parsed.data) as { detail?: string };
+        throw new Error(payload.detail ?? "The booking confirmation failed");
+      }
+      if (parsed?.event === "message") {
+        const payload = JSON.parse(parsed.data) as {
+          conversation_id: string;
+          message: ConversationMessage;
+          result: Partial<ChatResult>;
+        };
+        result = {
+          conversation_id: payload.conversation_id,
+          message: payload.message,
+          result: {
+            intent: payload.result.intent ?? "booking",
+            response: payload.message.content,
+            retrieved_context: payload.result.retrieved_context ?? [],
+            available_slots: payload.result.available_slots ?? [],
+            appointment_id: payload.result.appointment_id,
+            awaiting_confirmation: payload.result.awaiting_confirmation,
+            pending_slot_id: payload.result.pending_slot_id,
+            status: payload.result.status,
+          },
+        };
+      }
+      boundary = buffer.search(/\r?\n\r?\n/);
+    }
+    if (done) break;
+  }
+  reader.releaseLock();
+  if (!result) throw new Error("The booking confirmation ended before completion");
+  return result;
 }
