@@ -1,3 +1,9 @@
 {
-    "python-envs.defaultEnvManager": "ms-python.python:venv"
+    "python-envs.defaultEnvManager": "ms-python.python:venv",
+    "chat.tools.terminal.autoApprove": {
+        "/^'c:/Users/H\\.A\\.R/Desktop/doctorly/\\.venv/Scripts/python\\.exe' -c \"import os; os\\.environ\\['LANGSMITH_TRACING'\\]='true'; os\\.environ\\['LANGSMITH_HIDE_INPUTS'\\]='true'; os\\.environ\\['LANGSMITH_HIDE_OUTPUTS'\\]='true'; from langsmith import traceable, tracing_context, Client; from unittest\\.mock import patch; c=Client\\(api_key='test', hide_inputs=True, hide_outputs=True, auto_batch_tracing=False\\); creates=\\[\\]; updates=\\[\\]\n@traceable\\(client=c\\)\ndef f\\(text\\):\n raise RuntimeError\\('patient='\\+text\\)\nwith tracing_context\\(enabled=True, client=c\\):\n try:\n  f\\('secret patient text'\\)\n except Exception:\n  pass\nprint\\('client hide', c\\._hide_inputs, c\\._hide_outputs\\)\"$/": {
+            "approve": true,
+            "matchCommandLine": true
+        }
+    }
 }

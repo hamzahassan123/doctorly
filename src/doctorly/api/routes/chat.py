@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -34,7 +35,10 @@ _TURN_LEASE = timedelta(minutes=5)
 
 
 def graph_for_request(request: Request):
-    return getattr(request.app.state, "patient_support_graph", None) or patient_support_graph
+    return (
+        getattr(request.app.state, "patient_support_graph", None)
+        or patient_support_graph
+    )
 
 
 def _sse(event: str, payload: dict[str, object]) -> ServerSentEvent:
@@ -72,11 +76,18 @@ async def _run_graph(
     message: str,
 ) -> tuple[dict[str, object] | None, bool]:
     graph = graph_for_request(request)
-    config = {"configurable": {"thread_id": str(conversation.thread_id)}}
+    request_id = str(uuid4())
+    hashed_user_id = hashlib.sha256(str(patient.id).encode("utf-8")).hexdigest()
+    config = {
+        "configurable": {"thread_id": str(conversation.thread_id)},
+        "metadata": {
+            "request_id": request_id,
+            "conversation_id": str(conversation.id),
+            "hashed_user_id": hashed_user_id,
+        },
+    }
     input_state = {
-        "messages": [
-            HumanMessage(content=message, id=str(client_message_id))
-        ],
+        "messages": [HumanMessage(content=message, id=str(client_message_id))],
         "patient_id": patient.id,
         "conversation_id": conversation.id,
     }
@@ -149,10 +160,9 @@ async def _stream_message(
 
     assistant_id = _assistant_message_id(conversation.id, client_message_id)
     if existing_user_message is not None:
-        existing_assistant = repository.get_message_by_id(
-            conversation.id, assistant_id
-        )
+        existing_assistant = repository.get_message_by_id(conversation.id, assistant_id)
         if existing_assistant is not None:
+
             async def replay():
                 if announce_conversation:
                     yield _sse(

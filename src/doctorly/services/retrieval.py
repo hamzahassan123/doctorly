@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from typing import TypeVar
 
+from langsmith import traceable
 from sqlalchemy import select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 from sqlalchemy.sql.elements import ColumnElement
@@ -21,6 +22,7 @@ class RetrievalService:
         self.session = session
         self.embedding_service = embedding_service or get_embedding_service()
 
+    @traceable
     def search_faq(
         self,
         query: str,

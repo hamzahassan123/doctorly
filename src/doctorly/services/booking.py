@@ -9,6 +9,7 @@ from doctorly.models import Appointment, User, UserRole
 from doctorly.repositories.appointments import AppointmentRepository
 from doctorly.services.email import send_booking_confirmation_email
 from doctorly.services.errors import SlotUnavailableError
+from langsmith import traceable
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ class BookingService:
         self.session = session
         self.appointments = AppointmentRepository(session)
 
+    @traceable
     def book(
         self,
         patient: User,
@@ -57,7 +59,9 @@ class BookingService:
         booking_request_id: UUID | None = None,
     ) -> Appointment:
         if patient.role != UserRole.PATIENT or patient.patient_profile is None:
-            raise PermissionError("A patient profile is required to book an appointment")
+            raise PermissionError(
+                "A patient profile is required to book an appointment"
+            )
 
         if booking_request_id is not None:
             existing = self.appointments.get_by_booking_request_id(booking_request_id)
@@ -99,14 +103,18 @@ class BookingService:
 
 
 def _is_active_slot_conflict(error: IntegrityError) -> bool:
-    constraint_name = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
+    constraint_name = getattr(
+        getattr(error.orig, "diag", None), "constraint_name", None
+    )
     if constraint_name == "uq_appointments_active_slot":
         return True
     return "appointments.availability_slot_id" in str(error.orig).lower()
 
 
 def _is_booking_request_conflict(error: IntegrityError) -> bool:
-    constraint_name = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
+    constraint_name = getattr(
+        getattr(error.orig, "diag", None), "constraint_name", None
+    )
     if constraint_name == "uq_appointments_booking_request_id":
         return True
     return "appointments.booking_request_id" in str(error.orig).lower()

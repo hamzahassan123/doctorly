@@ -93,9 +93,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    database_url: str = (
-        "postgresql+psycopg://doctorly:doctorly@localhost:5432/doctorly"
-    )
+    database_url: str = "postgresql+psycopg://doctorly:doctorly@localhost:5432/doctorly"
     cors_origins: str = Field(
         default="http://localhost:5173",
         validation_alias=AliasChoices("CORS_ORIGINS", "DOCTORLY_CORS_ORIGINS"),
@@ -145,23 +143,45 @@ class Settings(BaseSettings):
     )
     otel_service_name: str = Field(
         default="doctorly-api",
-        validation_alias=AliasChoices("OTEL_SERVICE_NAME", "DOCTORLY_OTEL_SERVICE_NAME"),
+        validation_alias=AliasChoices(
+            "OTEL_SERVICE_NAME", "DOCTORLY_OTEL_SERVICE_NAME"
+        ),
     )
     langsmith_api_key: str | None = Field(
         default=None,
-        validation_alias=AliasChoices("LANGSMITH_API_KEY", "DOCTORLY_LANGSMITH_API_KEY"),
+        validation_alias=AliasChoices(
+            "LANGSMITH_API_KEY", "DOCTORLY_LANGSMITH_API_KEY"
+        ),
     )
     langsmith_project: str = Field(
         default="doctorly",
-        validation_alias=AliasChoices("LANGSMITH_PROJECT", "DOCTORLY_LANGSMITH_PROJECT"),
+        validation_alias=AliasChoices(
+            "LANGSMITH_PROJECT", "DOCTORLY_LANGSMITH_PROJECT"
+        ),
     )
     langsmith_tracing: bool = Field(
         default=False,
-        validation_alias=AliasChoices("LANGSMITH_TRACING", "DOCTORLY_LANGSMITH_TRACING"),
+        validation_alias=AliasChoices(
+            "LANGSMITH_TRACING", "DOCTORLY_LANGSMITH_TRACING"
+        ),
     )
     langsmith_endpoint: str | None = Field(
         default=None,
-        validation_alias=AliasChoices("LANGSMITH_ENDPOINT", "DOCTORLY_LANGSMITH_ENDPOINT"),
+        validation_alias=AliasChoices(
+            "LANGSMITH_ENDPOINT", "DOCTORLY_LANGSMITH_ENDPOINT"
+        ),
+    )
+    langsmith_hide_inputs: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "LANGSMITH_HIDE_INPUTS", "DOCTORLY_LANGSMITH_HIDE_INPUTS"
+        ),
+    )
+    langsmith_hide_outputs: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "LANGSMITH_HIDE_OUTPUTS", "DOCTORLY_LANGSMITH_HIDE_OUTPUTS"
+        ),
     )
     log_level: str = Field(
         default="INFO",
@@ -214,7 +234,15 @@ def configure_langsmith() -> None:
         os.environ["LANGSMITH_PROJECT"] = settings.langsmith_project
     if settings.langsmith_endpoint:
         os.environ["LANGSMITH_ENDPOINT"] = settings.langsmith_endpoint
-    os.environ["LANGCHAIN_TRACING_V2"] = "true" if settings.langsmith_tracing else "false"
+    os.environ["LANGSMITH_HIDE_INPUTS"] = (
+        "true" if settings.langsmith_hide_inputs else "false"
+    )
+    os.environ["LANGSMITH_HIDE_OUTPUTS"] = (
+        "true" if settings.langsmith_hide_outputs else "false"
+    )
+    os.environ["LANGCHAIN_TRACING_V2"] = (
+        "true" if settings.langsmith_tracing else "false"
+    )
 
 
 @lru_cache

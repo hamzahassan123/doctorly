@@ -2,6 +2,8 @@ import asyncio
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
+import hashlib
+from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -437,5 +439,53 @@ def test_conversation_messages_persist_replay_and_enforce_ownership(
         )
         assert foreign_read.status_code == 404
         assert foreign_write.status_code == 404
+
+    asyncio.run(workflow())
+
+
+def test_chat_graph_config_uses_server_request_id_and_hashed_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def workflow() -> None:
+        conversation_id = UUID("11111111-1111-1111-1111-111111111111")
+        thread_id = UUID("22222222-2222-2222-2222-222222222222")
+        patient_id = UUID("33333333-3333-3333-3333-333333333333")
+        conversation = SimpleNamespace(
+            id=conversation_id,
+            thread_id=thread_id,
+        )
+        patient = SimpleNamespace(id=patient_id)
+        captured: dict[str, object] = {}
+
+        class FakeGraph:
+            async def astream(self, input_state, *, config, stream_mode):
+                captured.update(config)
+                yield {"faq_node": {"response": "ok"}}
+
+        request = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(patient_support_graph=FakeGraph())
+            ),
+            is_disconnected=lambda: asyncio.sleep(0, result=False),
+        )
+
+        output, interrupted = await chat_route._run_graph(
+            request,
+            conversation,
+            patient,
+            UUID("44444444-4444-4444-4444-444444444444"),
+            "private patient text",
+        )
+
+        assert output == {"response": "ok"}
+        assert interrupted is False
+        metadata = captured["metadata"]
+        assert metadata["conversation_id"] == str(conversation_id)
+        assert (
+            metadata["hashed_user_id"]
+            == hashlib.sha256(str(patient_id).encode("utf-8")).hexdigest()
+        )
+        assert UUID(metadata["request_id"])
+        assert "private patient text" not in repr(captured)
 
     asyncio.run(workflow())
