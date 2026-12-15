@@ -10,6 +10,7 @@ from doctorly.models.entities import (
     IngestionJob,
     PatientProfile,
     User,
+    UserMemory,
 )
 from doctorly.models.enums import AppointmentStatus, IngestionJobStatus, UserRole
 
@@ -28,4 +29,5 @@ __all__ = [
     "PatientProfile",
     "User",
     "UserRole",
+    "UserMemory",
 ]

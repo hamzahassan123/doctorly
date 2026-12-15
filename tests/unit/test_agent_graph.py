@@ -4,10 +4,13 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
+from doctorly.agents import graph as agent_graph
 from doctorly.agents import tools as agent_tools
 from doctorly.agents.graph import MAX_TOOL_STEPS, build_patient_support_graph
 from doctorly.models import UserRole
@@ -369,3 +372,295 @@ def test_emergency_gate_uses_fixed_response_without_model() -> None:
 
     assert result["intent"] == "emergency"
     assert "051-111-555-911" in result["response"]
+
+
+def test_preference_consent_save_recall_and_reject(monkeypatch) -> None:
+    patient_id = uuid4()
+    memories: dict[tuple[UUID, str], str] = {}
+
+    class MemoryRow:
+        def __init__(self, key: str, value: str) -> None:
+            self.key = key
+            self.value = value
+
+    class MemorySession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def scalars(self, query):
+            class Result:
+                def all(inner_self):
+                    if "doctor" in str(query).lower():
+                        return [SimpleNamespace(display_name="Dr Test", is_active=True)]
+                    return [
+                        MemoryRow(key, value)
+                        for (pid, key), value in memories.items()
+                        if pid == patient_id
+                    ]
+
+            return Result()
+
+        def scalar(self, _query):
+            for (pid, key), value in memories.items():
+                if pid == patient_id:
+                    return SimpleNamespace(key=key, value=value)
+            return None
+
+        def add(self, row):
+            memories[(row.patient_id, row.key)] = row.value
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(
+        agent_tools,
+        "SessionLocal",
+        lambda: nullcontext(MemorySession()),
+    )
+    monkeypatch.setattr(
+        agent_graph,
+        "SessionLocal",
+        lambda: nullcontext(MemorySession()),
+    )
+
+    model = FakeModel(
+        tool_call("save_preference", {"key": "preferred_doctor", "value": "Dr Test"}),
+        AIMessage(content="Shall I remember this for next time?"),
+        tool_call("save_preference", {"key": "preferred_doctor", "value": "Dr Test"}, "call-2"),
+        AIMessage(content="I’ll remember Dr Test for next time."),
+        AIMessage(content="I found your saved preference."),
+    )
+    graph = build_patient_support_graph(
+        agent_model=model,
+        emergency_classifier=FakeEmergencyClassifier(),
+        checkpointer=MemorySaver(),
+    )
+
+    first = graph.invoke(
+        graph_state("I prefer Dr Test", patient_id=patient_id),
+        config={"configurable": {"thread_id": "memory-save-thread"}},
+    )
+    assert first["pending_preference"] == {
+        "key": "preferred_doctor",
+        "value": "Dr Test",
+    }
+    assert memories == {}
+
+    saved = graph.invoke(
+        {"messages": [HumanMessage(content="yes")], "patient_id": patient_id},
+        config={"configurable": {"thread_id": "memory-save-thread"}},
+    )
+    assert memories[(patient_id, "preferred_doctor")] == "Dr Test"
+    assert saved["pending_preference"] is None
+
+    recalled = graph.invoke(
+        graph_state("Do you remember my doctor preference?", patient_id=patient_id),
+        config={"configurable": {"thread_id": "memory-new-thread"}},
+    )
+    assert "preferred_doctor" in model.calls[-1][0].content
+    assert "Dr Test" in model.calls[-1][0].content
+    assert recalled["response"] == "I found your saved preference."
+
+    invalid_model = FakeModel(
+        tool_call("save_preference", {"key": "preferred_language", "value": "French"}),
+        AIMessage(content="That is not an allowed preference value."),
+    )
+    invalid_graph = build_patient_support_graph(
+        agent_model=invalid_model,
+        emergency_classifier=FakeEmergencyClassifier(),
+    )
+    invalid = invalid_graph.invoke(
+        graph_state("Remember French", patient_id=patient_id)
+    )
+
+    assert (patient_id, "preferred_language") not in memories
+    assert invalid["response"] == "That is not an allowed preference value."
+
+
+def test_plain_yes_is_required_and_other_message_discards_pending(monkeypatch) -> None:
+    patient_id = uuid4()
+
+    class MemorySession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def scalars(self, _query):
+            class Result:
+                def all(inner_self):
+                    return []
+
+            return Result()
+
+        def scalar(self, _query):
+            return None
+
+        def add(self, _row):
+            raise AssertionError("Preference must not be saved without consent")
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(
+        agent_tools,
+        "SessionLocal",
+        lambda: nullcontext(MemorySession()),
+    )
+    model = FakeModel(
+        tool_call("save_preference", {"key": "preferred_time_of_day", "value": "afternoon"}),
+        AIMessage(content="Shall I remember this for next time?"),
+    )
+    graph = build_patient_support_graph(
+        agent_model=model,
+        emergency_classifier=FakeEmergencyClassifier(),
+    )
+
+    first = graph.invoke(
+        graph_state("I prefer afternoon", patient_id=patient_id)
+    )
+
+    assert len(model.calls) == 2
+    assert first["pending_preference"] == {
+        "key": "preferred_time_of_day",
+        "value": "afternoon",
+    }
+
+    other_model = FakeModel(AIMessage(content="I discarded the pending preference."))
+    other_graph = build_patient_support_graph(
+        agent_model=other_model,
+        emergency_classifier=FakeEmergencyClassifier(),
+    )
+    result = other_graph.invoke(
+        graph_state("No thanks", patient_id=patient_id, pending_preference={"key": "preferred_time_of_day", "value": "afternoon"})
+    )
+
+    assert result["pending_preference"] is None
+
+
+@pytest.mark.parametrize("reply", ["yes", "yes please", "ok", "okay", "haan", " Yes. ", "YES PLEASE!"])
+def test_preference_consent_normalization_accepts_allowlist(reply: str) -> None:
+    assert agent_tools.normalize_preference_consent(reply) != ""
+
+
+@pytest.mark.parametrize("reply", ["Yes, book it", "no", "sure", "confirm", ""])
+def test_preference_consent_normalization_rejects_other_text(reply: str) -> None:
+    assert agent_tools.normalize_preference_consent(reply) == ""
+
+
+def test_yes_book_it_does_not_save(monkeypatch) -> None:
+    patient_id = uuid4()
+
+    class MemorySession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def scalars(self, _query):
+            class Result:
+                def all(inner_self):
+                    return []
+
+            return Result()
+
+        def scalar(self, _query):
+            return None
+
+        def add(self, _row):
+            raise AssertionError("Yes, book it must not save a preference")
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(agent_tools, "SessionLocal", lambda: nullcontext(MemorySession()))
+    monkeypatch.setattr(agent_graph, "SessionLocal", lambda: nullcontext(MemorySession()))
+    model = FakeModel(AIMessage(content="The pending preference was discarded."))
+    graph = build_patient_support_graph(
+        agent_model=model,
+        emergency_classifier=FakeEmergencyClassifier(),
+    )
+    result = graph.invoke(
+        graph_state(
+            "Yes, book it",
+            patient_id=patient_id,
+            pending_preference={"key": "preferred_time_of_day", "value": "afternoon"},
+        )
+    )
+
+    assert result["pending_preference"] is None
+
+
+@pytest.mark.parametrize("reply", ["Yes.", "yes please"])
+def test_yes_variants_save_pending_preference(monkeypatch, reply: str) -> None:
+    patient_id = uuid4()
+    saved: dict[tuple[UUID, str], str] = {}
+
+    class MemorySession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def scalar(self, _query):
+            return None
+
+        def add(self, row):
+            saved[(row.patient_id, row.key)] = row.value
+
+        def commit(self):
+            pass
+
+        def scalars(self, _query):
+            class Result:
+                def all(inner_self):
+                    return []
+
+            return Result()
+
+    monkeypatch.setattr(agent_tools, "SessionLocal", lambda: nullcontext(MemorySession()))
+    monkeypatch.setattr(agent_graph, "SessionLocal", lambda: nullcontext(MemorySession()))
+    model = FakeModel(
+        tool_call("save_preference", {"key": "preferred_time_of_day", "value": "afternoon"}),
+        AIMessage(content="Preference saved."),
+    )
+    graph = build_patient_support_graph(
+        agent_model=model,
+        emergency_classifier=FakeEmergencyClassifier(),
+    )
+    result = graph.invoke(
+        graph_state(
+            reply,
+            patient_id=patient_id,
+            pending_preference={"key": "preferred_time_of_day", "value": "afternoon"},
+        )
+    )
+
+    assert saved[(patient_id, "preferred_time_of_day")] == "afternoon"
+    assert result["pending_preference"] is None
+
+
+def test_invalid_preference_values_by_key() -> None:
+    class DoctorSession:
+        def scalars(self, _query):
+            class Result:
+                def all(inner_self):
+                    return [SimpleNamespace(display_name="Dr Active", is_active=True)]
+
+            return Result()
+
+    session = DoctorSession()
+
+    assert agent_tools._validate_preference(session, "preferred_time_of_day", "midnight") is None
+    assert agent_tools._validate_preference(session, "preferred_time_of_day", "Morning") == "Morning"
+    assert agent_tools._validate_preference(session, "preferred_language", "French") is None
+    assert agent_tools._validate_preference(session, "preferred_language", "Roman Urdu") == "Roman Urdu"
+    assert agent_tools._validate_preference(session, "preferred_doctor", "Dr Unknown") is None
+    assert agent_tools._validate_preference(session, "preferred_doctor", "Dr Inactive") is None
+    assert agent_tools._validate_preference(session, "preferred_doctor", "Dr Active") == "Dr Active"

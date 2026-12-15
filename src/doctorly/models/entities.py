@@ -13,6 +13,7 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Index,
+    PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
@@ -29,9 +30,11 @@ from pgvector.sqlalchemy import Vector
 
 """
 Container: Enum ek aisi class hai jo fixed values ko apne andar store karti hai aur hum is par loop chala sakte hain.
-Data Validation (Gatekeeper): Yeh ek aisi strong guardrail/boundary hai ke tay shuda (pre-defined) values ke ilawa duniya ki koi aur value iske andar ghus hi nahi sakti. Agar koi koshish karega, toh system shuru mein hi error de kar rok dega.
+Data Validation (Gatekeeper): Yeh ek aisi strong guardrail/boundary hai ke tay shuda (pre-defined) values ke ilawa duniya ki koi aur value iske andar ghus hi nahi sakti hai. Agar koi koshish karega, toh system shuru mein hi error de kar rok dega.
 """
-#helper function - accept only StrEnum, converts in the list of python-str
+
+
+# helper function - accept only StrEnum, converts in the list of python-str
 def enum_values(enum_type: type[StrEnum]) -> list[str]:
     return [member.value for member in enum_type]
 
@@ -39,10 +42,10 @@ def enum_values(enum_type: type[StrEnum]) -> list[str]:
 # 2 fields(colums) bnay gay hain
 # ya class DB k andr record create or update ko track krny k lia use hoge
 class TimestampMixin:
-    created_at: Mapped[datetime] = mapped_column( #db k lia rules
-        UTCDateTime(), # column ke type date+time honi chaiya
-        nullable=False, # can't leave empty
-        server_default=func.now() # bring current server side timee(not on the client side)
+    created_at: Mapped[datetime] = mapped_column(  # db k lia rules
+        UTCDateTime(),  # column ke type date+time honi chaiya
+        nullable=False,  # can't leave empty
+        server_default=func.now(),  # bring current server side timee(not on the client side)
     )
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(),
@@ -51,9 +54,10 @@ class TimestampMixin:
         onupdate=func.now(),
     )
 
+
 # Base: database the parent class (which contains all the rules and propertiese that a DB needs)
 # Base: batati hai ke kaunsi Python classes database ki tables banengi.
-# Base: apny pass aik list maintain krta hai k kis kis na inherit kia hai( User, Appointment,) 
+# Base: apny pass aik list maintain krta hai k kis kis na inherit kia hai( User, Appointment,)
 # Base.metadata.create_all(bind=engine) > SQLAlchemy base list chk krta hai, jino na inherit kia hota hai, un sab k SQL Tables db main generate kar daita hai
 # Mapped: SQLAchemy ke type annotation hai. SQLAlchemy 2.0 ki type annotation hai jo Python type checkers (jaise mypy) aur editor ko batati hai ke is attribute ke andar kis type ki value store hogi (yahan UUID)
 # mapped_column(): aik function hai jo batata hai ke kaunsa column database table mein create hoga aur uska type kya hoga. Asal mein yahi function database table ke andar ek physical column create karta hai aur uske rules/constraints set karta hai.
@@ -64,7 +68,9 @@ class TimestampMixin:
 class User(TimestampMixin, Base):
     __tablename__ = "users"
 
-    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4) # QLAlchemy is line ko read karta hai aur isay ek DDL (Data Definition Language) query mein translate kar deta hai (id UUID PRIMARY KEY)
+    id: Mapped[UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid4
+    )  # QLAlchemy is line ko read karta hai aur isay ek DDL (Data Definition Language) query mein translate kar deta hai (id UUID PRIMARY KEY)
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     """Database mein role naam ka ek column banao jo ek text/string ho (length 20 tak), ismein sirf wahi values aanay do jo UserRole class mein hain (values_callable aur create_constraint ki madad se validation lagao), aur isay khali mat chhorna (nullable=False)."""
@@ -86,12 +92,13 @@ class User(TimestampMixin, Base):
     patient_profile: Mapped[PatientProfile | None] = relationship(
         back_populates="user", uselist=False
     )
+
+
 """
 back_populates="user"
 Yeh dono tables ko aapas mein sync rakhta hai.
 Iska matlab hai ke agar aap PatientProfile wali class mein ja kar dekhein ge, toh wahan bhi ek relation hoga jo user ko point kar raha hoga.
 uselist=False > aik user ka aik patient profile"""
-
 
 
 class PatientProfile(TimestampMixin, Base):
@@ -128,11 +135,18 @@ class Doctor(TimestampMixin, Base):
 class AvailabilitySlot(Base):
     __tablename__ = "availability_slots"
     __table_args__ = (
-        CheckConstraint("ends_at > starts_at", name="ends_after_starts"), # for data integrity, ensure that the end time is always after the start time
+        CheckConstraint(
+            "ends_at > starts_at", name="ends_after_starts"
+        ),  # for data integrity, ensure that the end time is always after the start time
         UniqueConstraint(
-            "doctor_id", "starts_at", "ends_at", name="uq_slot_doctor_interval" # duplicate prevention, ensure that a doctor cannot have overlapping availability slots
+            "doctor_id",
+            "starts_at",
+            "ends_at",
+            name="uq_slot_doctor_interval",  # duplicate prevention, ensure that a doctor cannot have overlapping availability slots
         ),
-        Index("ix_availability_slots_doctor_starts_at", "doctor_id", "starts_at"), # performance optimization, create an index on doctor_id and starts_at to speed up queries that filter by these columns
+        Index(
+            "ix_availability_slots_doctor_starts_at", "doctor_id", "starts_at"
+        ),  # performance optimization, create an index on doctor_id and starts_at to speed up queries that filter by these columns
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
@@ -146,6 +160,7 @@ class AvailabilitySlot(Base):
     appointments: Mapped[list[Appointment]] = relationship(
         back_populates="availability_slot"
     )
+
 
 # Indexes ka use fast search aur unique rules (constraints) enforce karne ke liye hota hai. Indexes database k andar ek alag data structure hota hai jo search ko fast kar deta hai. Agar hum frequently kisi column pe search karte hain, toh us column pe index create karna chahiye.
 class Appointment(TimestampMixin, Base):
@@ -202,7 +217,9 @@ class Appointment(TimestampMixin, Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
-    __table_args__ = (Index("ix_audit_logs_target_created_at", "target_type", "created_at"),)
+    __table_args__ = (
+        Index("ix_audit_logs_target_created_at", "target_type", "created_at"),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     actor_user_id: Mapped[UUID | None] = mapped_column(
@@ -249,11 +266,9 @@ class FAQDocument(TimestampMixin, Base):
             postgresql_with={"m": 16, "ef_construction": 64},
         ),
     )
-#(postgresql_using, postgresql_ops, postgresql_with) inko Database Index Options ya Storage Parameters / Tuning Parameter kehty hain. Yeh database ke internal search engine ke liye instructions/settings hain ke woh data ko physical hard drive ya RAM par kaise arrange karega.
+    # (postgresql_using, postgresql_ops, postgresql_with) inko Database Index Options ya Storage Parameters / Tuning Parameter kehty hain. Yeh database ke internal search engine ke liye instructions/settings hain ke woh data ko physical hard drive ya RAM par kaise arrange karega.
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
-    document_key: Mapped[str] = mapped_column(
-        String(150), nullable=False, unique=True
-    )
+    document_key: Mapped[str] = mapped_column(String(150), nullable=False, unique=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     content: Mapped[str] = mapped_column(String, nullable=False)
     source: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -330,3 +345,29 @@ class ConversationMessage(Base):
         UTCDateTime(), nullable=False, server_default=func.now()
     )
     conversation: Mapped[Conversation] = relationship(back_populates="messages")
+
+
+class UserMemory(Base):
+    __tablename__ = "user_memories"
+    __table_args__ = (
+        PrimaryKeyConstraint("patient_id", "key", name="pk_user_memories"),
+        UniqueConstraint("patient_id", "key", name="uq_user_memories_patient_key"),
+        CheckConstraint(
+            "key IN ('preferred_doctor', 'preferred_time_of_day', 'preferred_language')",
+            name="valid_user_memory_key",
+        ),
+    )
+
+    patient_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey("patient_profiles.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    value: Mapped[str] = mapped_column(String(200), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )

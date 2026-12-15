@@ -19,3 +19,5 @@ class AgentState(TypedDict):
     confirmation_declined: NotRequired[bool]
     appointment_id: NotRequired[str]
     awaiting_confirmation: NotRequired[bool]
+    preferences: NotRequired[dict[str, str]]
+    pending_preference: NotRequired[dict[str, str] | None]

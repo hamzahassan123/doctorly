@@ -18,6 +18,7 @@ from doctorly.api.routes.auth import router as auth_router
 from doctorly.api.routes.chat import router as chat_router
 from doctorly.api.routes.doctors import router as doctors_router
 from doctorly.api.routes.staff import router as staff_router
+from doctorly.api.routes.preferences import router as preferences_router
 from doctorly.core.config import configure_langsmith, configure_logging, get_settings
 from doctorly.agents.graph import build_patient_support_graph
 
@@ -74,6 +75,7 @@ def create_app() -> FastAPI:
     app.include_router(doctors_router)
     app.include_router(appointments_router)
     app.include_router(staff_router)
+    app.include_router(preferences_router)
     FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
     return app
 

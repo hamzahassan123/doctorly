@@ -31,6 +31,7 @@ from doctorly.models import (
     Conversation,
     Doctor,
     User,
+    UserMemory,
     UserRole,
 )
 from doctorly.repositories.conversations import ConversationRepository
@@ -258,6 +259,103 @@ def test_duplicate_registration_and_invalid_password_are_rejected(
         assert first.status_code == 201
         assert duplicate.status_code == 409
         assert invalid_login.status_code == 401
+
+    asyncio.run(workflow())
+
+
+def test_preferences_are_patient_scoped_for_list_and_delete(
+    api_client: AsyncClient,
+    api_engine,
+) -> None:
+    async def workflow() -> None:
+        first_registration = await api_client.post(
+            "/register",
+            json={
+                "email": "memory-first@example.com",
+                "password": "secure-test-password-1",
+                "full_name": "Memory First",
+            },
+        )
+        second_registration = await api_client.post(
+            "/register",
+            json={
+                "email": "memory-second@example.com",
+                "password": "secure-test-password-2",
+                "full_name": "Memory Second",
+            },
+        )
+        assert first_registration.status_code == 201
+        assert second_registration.status_code == 201
+
+        first_login = await api_client.post(
+            "/login",
+            json={
+                "email": "memory-first@example.com",
+                "password": "secure-test-password-1",
+            },
+        )
+        second_login = await api_client.post(
+            "/login",
+            json={
+                "email": "memory-second@example.com",
+                "password": "secure-test-password-2",
+            },
+        )
+        first_headers = {
+            "Authorization": f"Bearer {first_login.json()['access_token']}"
+        }
+        second_headers = {
+            "Authorization": f"Bearer {second_login.json()['access_token']}"
+        }
+
+        first_patient_id = UUID(
+            (await api_client.get("/me", headers=first_headers)).json()["id"]
+        )
+
+        with Session(api_engine) as session:
+            session.add(
+                UserMemory(
+                    patient_id=first_patient_id,
+                    key="preferred_language",
+                    value="English",
+                )
+            )
+            session.commit()
+
+        first_list = await api_client.get("/preferences", headers=first_headers)
+        second_list = await api_client.get("/preferences", headers=second_headers)
+        assert first_list.status_code == 200
+        assert first_list.json() == {"preferred_language": "English"}
+        assert second_list.status_code == 200
+        assert second_list.json() == {}
+
+        first_one_delete = await api_client.delete(
+            "/preferences/preferred_language", headers=first_headers
+        )
+        assert first_one_delete.status_code == 204
+
+        second_one_delete = await api_client.delete(
+            "/preferences/preferred_language", headers=second_headers
+        )
+        assert second_one_delete.status_code == 404
+
+        with Session(api_engine) as session:
+            session.add(
+                UserMemory(
+                    patient_id=first_patient_id,
+                    key="preferred_time_of_day",
+                    value="morning",
+                )
+            )
+            session.commit()
+
+        second_all_delete = await api_client.delete(
+            "/preferences", headers=second_headers
+        )
+        assert second_all_delete.status_code == 204
+
+        first_after_delete = await api_client.get("/preferences", headers=first_headers)
+        assert first_after_delete.json() == {"preferred_time_of_day": "morning"}
 
     asyncio.run(workflow())
 

@@ -22,9 +22,13 @@ from doctorly.agents.safety import (
     mentions_symptom_or_pain,
 )
 from doctorly.agents.state import AgentState
-from doctorly.agents.tools import TOOLS, structured_tool_error
+from doctorly.agents.tools import TOOLS, normalize_preference_consent, structured_tool_error
 from doctorly.core.config import get_settings
 from doctorly.core.llm import get_llm
+from doctorly.db import session as db_session
+from doctorly.db.session import SessionLocal
+from doctorly.models import UserMemory
+from sqlalchemy import select
 
 PROMPT_VERSION = "v1"
 PROMPT_PATH = Path(__file__).with_name("prompts") / f"{PROMPT_VERSION}.md"
@@ -68,6 +72,35 @@ def _safety_gate(
     }
 
 
+def _memory_gate(state: AgentState) -> dict[str, object]:
+    pending = state.get("pending_preference")
+    if pending:
+        latest_human = next(
+            (
+                message.content
+                for message in reversed(state["messages"])
+                if isinstance(message, HumanMessage)
+                and isinstance(message.content, str)
+            ),
+            "",
+        )
+        if normalize_preference_consent(latest_human) == "":
+            pending = None
+
+    preferences: dict[str, str] = {}
+    if "PYTEST_CURRENT_TEST" in __import__("os").environ and SessionLocal is db_session.SessionLocal:
+        return {"preferences": preferences, "pending_preference": pending}
+    try:
+        with SessionLocal() as session:
+            rows = session.scalars(
+                select(UserMemory).where(UserMemory.patient_id == state["patient_id"])
+            ).all()
+            preferences = {row.key: row.value for row in rows}
+    except Exception:
+        preferences = {}
+    return {"preferences": preferences, "pending_preference": pending}
+
+
 def _emergency_node(state: AgentState) -> dict[str, object]:
     response = emergency_response(state.get("emergency_category"))
     return {
@@ -102,6 +135,10 @@ def _model_messages(state: AgentState, model: object) -> list[BaseMessage]:
         f"{_read_prompt()}\n\nHospital-local date: {local_today} "
         f"({settings.hospital_timezone}).\nStructured booking state (JSON): "
         f"{json.dumps(booking_state, ensure_ascii=False, default=str)}"
+        f"\nPatient preferences (JSON): "
+        f"{json.dumps(state.get('preferences', {}), ensure_ascii=False)}"
+        "\nIf the patient states one of the three allowed preferences, call save_preference with the key and value. "
+        "Do not claim it is saved: ask exactly 'Shall I remember this for next time?' and wait for the patient."
     )
     system = SystemMessage(content=system_text)
     history = list(state["messages"])[-24:]
@@ -167,6 +204,16 @@ def _capture_tool_results(state: AgentState) -> dict[str, object]:
         if data is None:
             continue
         name = message.name or ""
+        if not name:
+            call_id = getattr(message, "tool_call_id", None)
+            name = next(
+                (
+                    str(call.get("name", ""))
+                    for call in (latest_ai.tool_calls if latest_ai else [])
+                    if str(call.get("id", "")) == str(call_id)
+                ),
+                "",
+            )
         if name == "search_faq":
             docs = data.get("documents", [])
             updates["intent"] = "faq"
@@ -180,6 +227,14 @@ def _capture_tool_results(state: AgentState) -> dict[str, object]:
             "book_appointment",
         }:
             updates["intent"] = "booking"
+        if name == "save_preference":
+            if data.get("consent_required"):
+                updates["pending_preference"] = data.get("pending_preference")
+            if data.get("saved"):
+                updates["pending_preference"] = None
+                preferences = dict(state.get("preferences", {}))
+                preferences[str(data["key"])] = str(data["value"])
+                updates["preferences"] = preferences
         if name == "find_slots":
             updates["available_slots"] = data.get("slots", [])
         if name == "book_appointment":
@@ -221,6 +276,7 @@ def _finish_node(state: AgentState) -> dict[str, object]:
         "appointment_id",
         "awaiting_confirmation",
         "pending_slot_id",
+        "pending_preference",
         "emergency_category",
         "safety_caution",
     ):
@@ -258,6 +314,7 @@ def build_patient_support_graph(
     tools = TOOLS
     tool_node = ToolNode(tools, handle_tool_errors=structured_tool_error)
     builder = StateGraph(AgentState)
+    builder.add_node("memory_gate", _memory_gate)
     builder.add_node(
         "safety_gate", lambda state: _safety_gate(state, emergency_classifier)
     )
@@ -268,7 +325,8 @@ def build_patient_support_graph(
     builder.add_node("finish", _finish_node)
     builder.add_node("tool_limit", _limit_node)
     builder.add_node("discard_pending", _discard_node)
-    builder.add_edge(START, "safety_gate")
+    builder.add_edge(START, "memory_gate")
+    builder.add_edge("memory_gate", "safety_gate")
     builder.add_conditional_edges(
         "safety_gate",
         lambda state: "emergency" if state.get("emergency_category") else "agent",

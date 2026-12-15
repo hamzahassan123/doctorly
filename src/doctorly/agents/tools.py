@@ -10,7 +10,9 @@ from langgraph.types import interrupt
 from pydantic import BaseModel, ConfigDict, Field
 from doctorly.core.config import get_settings
 from doctorly.db.session import SessionLocal
-from doctorly.models import User, UserRole
+from sqlalchemy import select
+
+from doctorly.models import Doctor, User, UserMemory, UserRole
 from doctorly.repositories.appointments import AppointmentRepository
 from doctorly.repositories.doctors import DoctorRepository
 from doctorly.services.booking import BookingService
@@ -83,6 +85,90 @@ def search_faq(query: str) -> dict[str, object]:
             for item in documents
         ],
     }
+
+
+def normalize_preference_consent(reply: object) -> str:
+    text = str(reply).strip().lower().rstrip(".!?")
+    return text if text in {"yes", "yes please", "ok", "okay", "haan"} else ""
+
+
+def _get_memories(session: object, patient_id: UUID) -> dict[str, str]:
+    rows = session.scalars(
+        select(UserMemory).where(UserMemory.patient_id == patient_id)
+    ).all()
+    return {row.key: row.value for row in rows}
+
+
+def _validate_preference(session: object, key: str, value: str) -> str | None:
+    cleaned = value.strip()
+    if key == "preferred_time_of_day":
+        allowed = {"morning", "afternoon", "evening"}
+        return cleaned if cleaned.casefold() in allowed else None
+    if key == "preferred_language":
+        allowed = {"english", "urdu", "roman urdu"}
+        return cleaned if cleaned.casefold() in allowed else None
+    if key == "preferred_doctor":
+        for doctor in session.scalars(
+            select(Doctor).where(Doctor.is_active.is_(True))
+        ).all():
+            if cleaned.casefold() == doctor.display_name.strip().casefold():
+                return doctor.display_name
+    return None
+
+
+@tool
+def get_my_preferences(
+    patient_id: Annotated[UUID, InjectedState("patient_id")],
+) -> dict[str, object]:
+    """List the authenticated patient's saved preferences."""
+    with SessionLocal() as session:
+        return {"ok": True, "preferences": _get_memories(session, patient_id)}
+
+
+@tool
+def save_preference(
+    key: Literal["preferred_doctor", "preferred_time_of_day", "preferred_language"],
+    value: str,
+    patient_id: Annotated[UUID, InjectedState("patient_id")],
+    pending_preference: Annotated[dict[str, str] | None, InjectedState("pending_preference")],
+    messages: Annotated[list[object], InjectedState("messages")],
+) -> dict[str, object]:
+    """Save a preference only after the patient plainly replies yes to the consent prompt."""
+    with SessionLocal() as session:
+        validated = _validate_preference(session, key, value)
+        if validated is None:
+            return _error("invalid_preference", "That preference value is not allowed.")
+
+        latest_human = ""
+        for message in reversed(messages):
+            if getattr(message, "type", None) == "human":
+                latest_human = str(getattr(message, "content", "")).strip()
+                break
+        consented = (
+            normalize_preference_consent(latest_human) != ""
+            and pending_preference is not None
+            and pending_preference.get("key") == key
+            and pending_preference.get("value") == validated
+        )
+        if not consented:
+            return {
+                "ok": True,
+                "consent_required": True,
+                "pending_preference": {"key": key, "value": validated},
+            }
+
+        existing = session.scalar(
+            select(UserMemory).where(
+                UserMemory.patient_id == patient_id,
+                UserMemory.key == key,
+            )
+        )
+        if existing is None:
+            session.add(UserMemory(patient_id=patient_id, key=key, value=validated))
+        else:
+            existing.value = validated
+        session.commit()
+        return {"ok": True, "saved": True, "key": key, "value": validated}
 
 
 @tool
@@ -276,6 +362,8 @@ def book_appointment(
 
 
 TOOLS = [
+    get_my_preferences,
+    save_preference,
     search_faq,
     list_specialties,
     find_doctors,
