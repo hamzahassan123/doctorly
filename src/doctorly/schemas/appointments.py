@@ -18,6 +18,7 @@ class AppointmentRead(ApiSchema):
     availability_slot_id: UUID
     status: AppointmentStatus
     is_flagged: bool
+    flag_reason: str | None
     created_at: datetime
     updated_at: datetime
     availability_slot: AvailabilitySlotRead

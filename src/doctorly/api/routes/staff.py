@@ -26,10 +26,11 @@ router = APIRouter(prefix="/staff", tags=["staff"])
 
 @router.get("/appointments", response_model=list[StaffAppointmentRead])
 def list_appointments(
+    flagged_only: bool = False,
     staff: User = Depends(require_staff),
     session: Session = Depends(get_session),
 ) -> list[Appointment]:
-    return AppointmentRepository(session).get_all()
+    return AppointmentRepository(session).get_all(flagged_only=flagged_only)
 
 
 @router.patch(

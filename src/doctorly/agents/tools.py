@@ -300,6 +300,9 @@ def book_appointment(
     patient_id: Annotated[UUID, InjectedState("patient_id")],
     conversation_id: Annotated[UUID, InjectedState("conversation_id")],
     available_slots: Annotated[list[dict[str, str]], InjectedState("available_slots")],
+    emergency_safety_fired: Annotated[
+        bool, InjectedState("emergency_safety_fired")
+    ],
 ) -> dict[str, object]:
     """Request a confirmation button for one of the slots found in this conversation."""
     selected = next(
@@ -344,6 +347,7 @@ def book_appointment(
                 patient,
                 slot_id,
                 booking_request_id=booking_request_id,
+                emergency_safety_fired=emergency_safety_fired,
             )
         except SlotUnavailableError:
             return _error(

@@ -206,6 +206,7 @@ class Appointment(TimestampMixin, Base):
     is_flagged: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    flag_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
     patient_profile: Mapped[PatientProfile] = relationship(
         back_populates="appointments"

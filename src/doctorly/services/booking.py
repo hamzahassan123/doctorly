@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -12,6 +13,9 @@ from doctorly.services.errors import SlotUnavailableError
 from langsmith import traceable
 
 logger = logging.getLogger(__name__)
+
+_MULTIPLE_BOOKINGS_REASON = "multiple_bookings_24h"
+_EMERGENCY_SAFETY_REASON = "emergency_safety_check"
 
 
 def _trigger_booking_email(patient: User, appointment: Appointment) -> None:
@@ -57,6 +61,7 @@ class BookingService:
         slot_id: UUID,
         *,
         booking_request_id: UUID | None = None,
+        emergency_safety_fired: bool = False,
     ) -> Appointment:
         if patient.role != UserRole.PATIENT or patient.patient_profile is None:
             raise PermissionError(
@@ -77,9 +82,23 @@ class BookingService:
         if slot is None or self.appointments.check_conflicts(slot_id):
             raise SlotUnavailableError()
 
+        now = datetime.now(UTC)
+        recent_bookings = self.appointments.count_bookings_since(
+            patient.id,
+            now - timedelta(hours=24),
+            through=now,
+        )
+        if emergency_safety_fired:
+            flag_reason = _EMERGENCY_SAFETY_REASON
+        elif recent_bookings >= 2:
+            flag_reason = _MULTIPLE_BOOKINGS_REASON
+        else:
+            flag_reason = None
         appointment = self.appointments.create_appointment(patient.id, slot_id)
         appointment.booking_request_id = booking_request_id
         appointment.availability_slot = slot
+        appointment.is_flagged = flag_reason is not None
+        appointment.flag_reason = flag_reason
         try:
             self.session.flush()
             self.session.commit()

@@ -14,6 +14,7 @@ class AgentState(TypedDict):
     available_slots: NotRequired[list[dict[str, str]]]
     response: NotRequired[str]
     emergency_category: NotRequired[str | None]
+    emergency_safety_fired: NotRequired[bool]
     safety_caution: NotRequired[bool]
     tool_steps: NotRequired[int]
     confirmation_declined: NotRequired[bool]

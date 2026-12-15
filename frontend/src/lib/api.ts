@@ -44,6 +44,7 @@ export interface Appointment {
   availability_slot_id: string;
   status: AppointmentStatus;
   is_flagged: boolean;
+  flag_reason: string | null;
   created_at: string;
   updated_at: string;
   availability_slot: AvailabilitySlot;
@@ -174,7 +175,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ availability_slot_id: availabilitySlotId }),
     }),
-  staffAppointments: () => apiRequest<Appointment[]>("/staff/appointments"),
+  staffAppointments: (flaggedOnly = false) =>
+    apiRequest<Appointment[]>(
+      `/staff/appointments${flaggedOnly ? "?flagged_only=true" : ""}`,
+    ),
   conversations: () => apiRequest<Conversation[]>("/conversations"),
   createConversation: () =>
     apiRequest<Conversation>("/conversations", {

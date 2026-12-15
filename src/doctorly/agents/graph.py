@@ -61,6 +61,9 @@ def _safety_gate(
             category = "general"
     return {
         "emergency_category": category,
+        "emergency_safety_fired": (
+            state.get("emergency_safety_fired", False) or category is not None
+        ),
         "safety_caution": failed,
         "intent": "clarifying",
         "retrieved_context": [],

@@ -3,6 +3,18 @@ import { AlertCircle, CalendarDays, Check, Flag, UserRound } from "lucide-react"
 import { useState } from "react";
 import { api, type Appointment, type AppointmentStatus } from "../lib/api";
 
+const FLAG_REASON_LABELS: Record<string, string> = {
+  multiple_bookings_24h: "Three or more bookings in 24 hours",
+  emergency_safety_check: "Emergency safety check triggered",
+  staff_manual: "Manually flagged by staff",
+};
+
+function flagReasonLabel(reason: string | null) {
+  return reason
+    ? FLAG_REASON_LABELS[reason] ?? reason
+    : "No reason recorded";
+}
+
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, {
     weekday: "short",
@@ -17,9 +29,10 @@ function formatDate(value: string) {
 export default function StaffPage() {
   const queryClient = useQueryClient();
   const [notice, setNotice] = useState("");
+  const [flaggedOnly, setFlaggedOnly] = useState(false);
   const appointments = useQuery({
-    queryKey: ["staff-appointments"],
-    queryFn: api.staffAppointments,
+    queryKey: ["staff-appointments", flaggedOnly],
+    queryFn: () => api.staffAppointments(flaggedOnly),
   });
   const update = useMutation({
     mutationFn: ({
@@ -51,8 +64,16 @@ export default function StaffPage() {
       <section className="section-block">
         <div className="section-title">
           <div><p className="eyebrow">SCHEDULING</p><h2>All appointments</h2></div>
-          <span className="count-pill">{appointments.data?.length ?? 0} total</span>
+          <span className="count-pill">{appointments.data?.length ?? 0} {flaggedOnly ? "flagged" : "total"}</span>
         </div>
+        <label className="staff-filter">
+          <input
+            type="checkbox"
+            checked={flaggedOnly}
+            onChange={(event) => setFlaggedOnly(event.target.checked)}
+          />
+          Flagged only
+        </label>
         {appointments.isPending ? <div className="loading-card">Loading appointments…</div> : appointments.isError ? <div className="alert alert-error">{appointments.error.message}</div> : appointments.data.length === 0 ? (
           <div className="empty-card"><CalendarDays size={24} /><strong>No appointments to review</strong><span>New patient bookings will show up here.</span></div>
         ) : (
@@ -65,7 +86,7 @@ export default function StaffPage() {
                     <td><div className="table-patient"><span className="table-avatar"><UserRound size={16} /></span><span><strong>{appointment.patient_profile?.full_name ?? "Patient"}</strong><small>{appointment.patient_profile?.phone_number ?? "No phone provided"}</small></span></div></td>
                     <td><span className="table-date">{formatDate(appointment.availability_slot.starts_at)}</span><small className="table-subtext">ID {appointment.id.slice(0, 8)}</small></td>
                     <td><span className={`status-pill status-${appointment.status}`}>{appointment.status.replace("_", " ")}</span></td>
-                    <td>{appointment.is_flagged ? <span className="flagged-label"><Flag size={14} /> Flagged</span> : <span className="muted">—</span>}</td>
+                    <td>{appointment.is_flagged ? <><span className="flagged-label"><Flag size={14} /> Flagged</span><small className="table-subtext">{flagReasonLabel(appointment.flag_reason)}</small></> : <span className="muted">—</span>}</td>
                     <td><div className="table-actions">
                       <button className="icon-action" title={appointment.is_flagged ? "Remove flag" : "Flag appointment"} aria-label={appointment.is_flagged ? "Remove flag" : "Flag appointment"} onClick={() => update.mutate({ id: appointment.id, changes: { is_flagged: !appointment.is_flagged } })} disabled={update.isPending}><Flag size={16} /></button>
                       {appointment.status === "confirmed" || appointment.status === "pending_approval" ? (

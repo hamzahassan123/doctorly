@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from doctorly.models import (
@@ -132,17 +132,32 @@ class AppointmentRepository:
             ).all()
         )
 
-    def get_all(self) -> list[Appointment]:
-        return list(
-            self.session.scalars(
-                select(Appointment)
-                .options(
-                    selectinload(Appointment.availability_slot),
-                    selectinload(Appointment.patient_profile),
+    def count_bookings_since(
+        self, patient_id: UUID, since: datetime, *, through: datetime
+    ) -> int:
+        return int(
+            self.session.scalar(
+                select(func.count(Appointment.id)).where(
+                    Appointment.patient_id == patient_id,
+                    Appointment.created_at >= since,
+                    Appointment.created_at <= through,
                 )
-                .order_by(Appointment.created_at.desc())
-            ).all()
+            )
+            or 0
         )
+
+    def get_all(self, *, flagged_only: bool = False) -> list[Appointment]:
+        query = (
+            select(Appointment)
+            .options(
+                selectinload(Appointment.availability_slot),
+                selectinload(Appointment.patient_profile),
+            )
+            .order_by(Appointment.created_at.desc())
+        )
+        if flagged_only:
+            query = query.where(Appointment.is_flagged.is_(True))
+        return list(self.session.scalars(query).all())
 
     def get_by_id(self, appointment_id: UUID) -> Appointment | None:
         return self.session.scalar(

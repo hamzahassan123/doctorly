@@ -36,7 +36,8 @@ class AppointmentManagementService:
         if appointment is None:
             return None
 
-        audit_details: dict[str, str | bool] = {}
+        audit_details: dict[str, str | bool | None] = {}
+        audit_action = "staff_update"
         if changes.status is not None and changes.status != appointment.status:
             allowed = _ALLOWED_TRANSITIONS[appointment.status]
             if changes.status not in allowed:
@@ -47,6 +48,12 @@ class AppointmentManagementService:
         if changes.is_flagged is not None and changes.is_flagged != appointment.is_flagged:
             audit_details["is_flagged"] = changes.is_flagged
             appointment.is_flagged = changes.is_flagged
+            if changes.is_flagged:
+                appointment.flag_reason = "staff_manual"
+            else:
+                audit_action = "staff_flag_cleared"
+                audit_details["flag_reason"] = appointment.flag_reason
+                appointment.flag_reason = None
 
         if audit_details:
             self.session.add(
@@ -54,7 +61,7 @@ class AppointmentManagementService:
                     actor_user_id=actor.id,
                     target_type="appointment",
                     target_id=appointment.id,
-                    action="staff_update",
+                    action=audit_action,
                     details=audit_details,
                 )
             )

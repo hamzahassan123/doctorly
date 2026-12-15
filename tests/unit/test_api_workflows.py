@@ -35,6 +35,7 @@ from doctorly.models import (
     UserRole,
 )
 from doctorly.repositories.conversations import ConversationRepository
+from doctorly.services.booking import BookingService
 
 
 @pytest.fixture
@@ -95,6 +96,7 @@ def test_patient_auth_booking_ownership_and_staff_access(
         assert len(doctors.json()) == 1
         assert slots.status_code == 200
         assert [slot["id"] for slot in slots.json()] == [str(slot_id)]
+        _, second_slot_id = add_future_slot(api_engine)
 
         registration = await api_client.post(
             "/register",
@@ -131,12 +133,19 @@ def test_patient_auth_booking_ownership_and_staff_access(
         assert booking.json()["patient_id"] == registration.json()["id"]
         assert booking.json()["status"] == "confirmed"
 
+        second_booking = await api_client.post(
+            "/appointments",
+            json={"availability_slot_id": str(second_slot_id)},
+            headers=patient_headers,
+        )
+        assert second_booking.status_code == 201
+
         own_appointments = await api_client.get(
             "/appointments",
             headers=patient_headers,
         )
         assert own_appointments.status_code == 200
-        assert len(own_appointments.json()) == 1
+        assert len(own_appointments.json()) == 2
 
         duplicate_booking = await api_client.post(
             "/appointments",
@@ -178,7 +187,7 @@ def test_patient_auth_booking_ownership_and_staff_access(
             headers=staff_headers,
         )
         assert staff_appointments.status_code == 200
-        appointment_id = staff_appointments.json()[0]["id"]
+        appointment_id = booking.json()["id"]
 
         update = await api_client.patch(
             f"/staff/appointments/{appointment_id}",
@@ -187,7 +196,25 @@ def test_patient_auth_booking_ownership_and_staff_access(
         )
         assert update.status_code == 200
         assert update.json()["is_flagged"] is True
+        assert update.json()["flag_reason"] == "staff_manual"
         assert update.json()["patient_profile"]["user_id"] == registration.json()["id"]
+
+        flagged_appointments = await api_client.get(
+            "/staff/appointments",
+            params={"flagged_only": "true"},
+            headers=staff_headers,
+        )
+        assert flagged_appointments.status_code == 200
+        assert [item["id"] for item in flagged_appointments.json()] == [appointment_id]
+
+        clear_flag = await api_client.patch(
+            f"/staff/appointments/{appointment_id}",
+            json={"is_flagged": False},
+            headers=staff_headers,
+        )
+        assert clear_flag.status_code == 200
+        assert clear_flag.json()["is_flagged"] is False
+        assert clear_flag.json()["flag_reason"] is None
 
         cancel = await api_client.patch(
             f"/staff/appointments/{appointment_id}",
@@ -214,10 +241,211 @@ def test_patient_auth_booking_ownership_and_staff_access(
             appointment = session.scalar(select(Appointment))
             assert appointment is not None
             assert appointment.status == AppointmentStatus.CANCELLED
-            assert appointment.is_flagged is True
-            assert len(session.scalars(select(AuditLog)).all()) == 2
+            assert appointment.is_flagged is False
+            assert appointment.flag_reason is None
+            clear_audit = session.scalar(
+                select(AuditLog).where(AuditLog.action == "staff_flag_cleared")
+            )
+            assert clear_audit is not None
+            assert clear_audit.actor_user_id == staff_id
+            assert clear_audit.details["flag_reason"] == "staff_manual"
+            assert len(session.scalars(select(AuditLog)).all()) == 3
 
         assert staff_id != UUID(registration.json()["id"])
+
+    asyncio.run(workflow())
+
+
+def test_direct_bookings_flag_the_third_booking_within_24_hours(
+    api_client: AsyncClient,
+    api_engine,
+) -> None:
+    async def workflow() -> None:
+        registration = await api_client.post(
+            "/register",
+            json={
+                "email": "repeat-bookings@example.com",
+                "password": "secure-test-password-11",
+                "full_name": "Repeat Bookings",
+            },
+        )
+        login = await api_client.post(
+            "/login",
+            json={
+                "email": "repeat-bookings@example.com",
+                "password": "secure-test-password-11",
+            },
+        )
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        results = []
+        for _ in range(3):
+            _, slot_id = add_future_slot(api_engine)
+            response = await api_client.post(
+                "/appointments",
+                json={"availability_slot_id": str(slot_id)},
+                headers=headers,
+            )
+            assert response.status_code == 201
+            results.append(response.json())
+
+        assert registration.status_code == 201
+        assert [item["is_flagged"] for item in results] == [False, False, True]
+        assert results[2]["flag_reason"] == "multiple_bookings_24h"
+
+    asyncio.run(workflow())
+
+
+@pytest.mark.parametrize(
+    ("prior_age", "expected_flagged"),
+    [
+        (timedelta(hours=24), True),
+        (timedelta(hours=24, seconds=1), False),
+    ],
+)
+def test_booking_rule_uses_inclusive_24_hour_boundary(
+    api_client: AsyncClient,
+    api_engine,
+    monkeypatch: pytest.MonkeyPatch,
+    prior_age: timedelta,
+    expected_flagged: bool,
+) -> None:
+    from doctorly.services import booking as booking_service_module
+
+    fixed_now = datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now if tz is not None else fixed_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(booking_service_module, "datetime", FrozenDateTime)
+
+    async def workflow() -> None:
+        registration = await api_client.post(
+            "/register",
+            json={
+                "email": "boundary-bookings@example.com",
+                "password": "secure-test-password-12",
+                "full_name": "Boundary Bookings",
+            },
+        )
+        login = await api_client.post(
+            "/login",
+            json={
+                "email": "boundary-bookings@example.com",
+                "password": "secure-test-password-12",
+            },
+        )
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        historical_slots = [add_future_slot(api_engine)[1] for _ in range(2)]
+        _, new_slot_id = add_future_slot(api_engine)
+        created_at = fixed_now - prior_age
+        with Session(api_engine) as session:
+            for slot_id in historical_slots:
+                session.add(
+                    Appointment(
+                        patient_id=UUID(registration.json()["id"]),
+                        availability_slot_id=slot_id,
+                        status=AppointmentStatus.CANCELLED,
+                        created_at=created_at,
+                        updated_at=created_at,
+                    )
+                )
+            session.commit()
+
+        response = await api_client.post(
+            "/appointments",
+            json={"availability_slot_id": str(new_slot_id)},
+            headers=headers,
+        )
+
+        assert response.status_code == 201
+        assert response.json()["is_flagged"] is expected_flagged
+
+    asyncio.run(workflow())
+
+
+def test_emergency_chat_booking_is_flagged_and_replay_does_not_change_flag(
+    api_client: AsyncClient,
+    api_engine,
+) -> None:
+    async def workflow() -> None:
+        registration = await api_client.post(
+            "/register",
+            json={
+                "email": "emergency-booking@example.com",
+                "password": "secure-test-password-13",
+                "full_name": "Emergency Booking",
+            },
+        )
+        assert registration.status_code == 201
+        _, slot_id = add_future_slot(api_engine)
+        request_id = UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+
+        with Session(api_engine) as session:
+            patient = session.get(User, UUID(registration.json()["id"]))
+            assert patient is not None
+            first = BookingService(session).book(
+                patient,
+                slot_id,
+                booking_request_id=request_id,
+                emergency_safety_fired=True,
+            )
+            assert first.is_flagged is True
+            assert first.flag_reason == "emergency_safety_check"
+
+            replay = BookingService(session).book(
+                patient,
+                slot_id,
+                booking_request_id=request_id,
+                emergency_safety_fired=False,
+            )
+            assert replay.id == first.id
+            assert replay.is_flagged is True
+            assert replay.flag_reason == "emergency_safety_check"
+
+    asyncio.run(workflow())
+
+
+def test_repeated_booking_request_does_not_reflag_existing_appointment(
+    api_client: AsyncClient,
+    api_engine,
+) -> None:
+    async def workflow() -> None:
+        registration = await api_client.post(
+            "/register",
+            json={
+                "email": "replay-booking@example.com",
+                "password": "secure-test-password-14",
+                "full_name": "Replay Booking",
+            },
+        )
+        assert registration.status_code == 201
+        _, slot_id = add_future_slot(api_engine)
+        request_id = UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
+
+        with Session(api_engine) as session:
+            patient = session.get(User, UUID(registration.json()["id"]))
+            assert patient is not None
+            first = BookingService(session).book(
+                patient,
+                slot_id,
+                booking_request_id=request_id,
+            )
+            assert first.is_flagged is False
+            assert first.flag_reason is None
+
+            replay = BookingService(session).book(
+                patient,
+                slot_id,
+                booking_request_id=request_id,
+                emergency_safety_fired=True,
+            )
+            assert replay.id == first.id
+            assert replay.is_flagged is False
+            assert replay.flag_reason is None
 
     asyncio.run(workflow())
 
@@ -830,7 +1058,14 @@ def test_typed_change_during_pending_confirmation_screens_then_discards_booking(
         def __init__(self, _session):
             pass
 
-        def book(self, _patient, requested_slot_id, *, booking_request_id):
+        def book(
+            self,
+            _patient,
+            requested_slot_id,
+            *,
+            booking_request_id,
+            emergency_safety_fired,
+        ):
             bookings.append(requested_slot_id)
             return SimpleNamespace(
                 id=UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),

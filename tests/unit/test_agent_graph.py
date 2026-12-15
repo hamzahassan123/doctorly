@@ -243,9 +243,17 @@ def test_booking_interrupt_does_not_book_until_matching_confirmation_button(
         def __init__(self, _session):
             pass
 
-        def book(self, _patient, requested_slot_id, *, booking_request_id):
+        def book(
+            self,
+            _patient,
+            requested_slot_id,
+            *,
+            booking_request_id,
+            emergency_safety_fired,
+        ):
             bookings.append(requested_slot_id)
             assert booking_request_id
+            assert emergency_safety_fired is False
             return SimpleNamespace(
                 id=uuid4(),
                 availability_slot=SimpleNamespace(starts_at=local_start),
@@ -296,6 +304,97 @@ def test_booking_interrupt_does_not_book_until_matching_confirmation_button(
     assert bookings == [slot_id]
     assert confirmed["appointment_id"]
     assert "Your appointment is confirmed with Dr Test" in confirmed["response"]
+
+
+def test_prior_emergency_safety_check_is_passed_to_chat_booking(monkeypatch) -> None:
+    patient_id = uuid4()
+    conversation_id = uuid4()
+    slot_id = uuid4()
+    local_start = datetime.now(ZoneInfo("Asia/Karachi")) + timedelta(days=2)
+    slot = {
+        "id": str(slot_id),
+        "doctor_id": str(uuid4()),
+        "doctor_name": "Dr Test",
+        "specialty": "Cardiology",
+        "starts_at": local_start.isoformat(),
+        "ends_at": (local_start + timedelta(minutes=30)).isoformat(),
+    }
+    emergency_values = iter([EmergencyDecision(is_emergency=False, category=None)])
+
+    class ScriptedClassifier:
+        def invoke(self, _messages):
+            return next(emergency_values)
+
+    booking_emergency_values: list[bool] = []
+
+    class FakeBookingService:
+        def __init__(self, _session):
+            pass
+
+        def book(
+            self,
+            _patient,
+            _requested_slot_id,
+            *,
+            booking_request_id,
+            emergency_safety_fired,
+        ):
+            assert booking_request_id
+            booking_emergency_values.append(emergency_safety_fired)
+            return SimpleNamespace(
+                id=uuid4(),
+                availability_slot=SimpleNamespace(starts_at=local_start),
+            )
+
+    model = FakeModel(
+        tool_call("book_appointment", {"slot_id": str(slot_id)}),
+        AIMessage(content="The service confirmed the appointment."),
+    )
+    monkeypatch.setattr(
+        agent_tools, "SessionLocal", lambda: nullcontext(FakeSession(patient_id))
+    )
+    monkeypatch.setattr(agent_tools, "BookingService", FakeBookingService)
+    graph = build_patient_support_graph(
+        agent_model=model,
+        emergency_classifier=ScriptedClassifier(),
+        checkpointer=MemorySaver(),
+    )
+    config = {"configurable": {"thread_id": str(conversation_id)}}
+
+    emergency_result = graph.invoke(
+        {
+            **graph_state("I have severe chest pain"),
+            "patient_id": patient_id,
+            "conversation_id": conversation_id,
+        },
+        config=config,
+    )
+    assert emergency_result["intent"] == "emergency"
+
+    pending = graph.invoke(
+        {
+            "messages": [HumanMessage(content="I want to book an appointment")],
+            "patient_id": patient_id,
+            "conversation_id": conversation_id,
+            "available_slots": [slot],
+        },
+        config=config,
+    )
+    assert "__interrupt__" in pending
+
+    graph.invoke(
+        Command(
+            resume={
+                "confirmed": True,
+                "patient_id": str(patient_id),
+                "conversation_id": str(conversation_id),
+                "pending_slot_id": str(slot_id),
+            }
+        ),
+        config=config,
+    )
+
+    assert booking_emergency_values == [True]
 
 
 def test_tool_limit_is_five_steps() -> None:
