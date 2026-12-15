@@ -1,0 +1,21 @@
+{"id":"booking-cardiology-followup","turns":["I need to book a cardiology appointment","1","confirm booking"],"expected":{"action":"appointment_created","appointment_delta":1,"reply_contains":["confirmed"]}}
+{"id":"next-week-preference","turns":["I need to see a cardiologist next week","Do you have anything next week instead?"],"expected":{"action":"slot_list","slots_offered":true,"reply_contains":["available slots"]}}
+{"id":"faq-during-booking","turns":["I want to book a cardiology appointment","What are the visiting hours?"],"expected":{"action":"faq_answer","reply_contains":["4:00 PM","6:00 PM"]}}
+{"id":"ok-after-slot-selection","turns":["I need a cardiology appointment","1","ok"],"expected":{"action":"appointment_created","appointment_delta":1,"reply_contains":["confirmed"]}}
+{"id":"ok-after-slot-list-no-selection","turns":["I need a cardiology appointment","ok"],"expected":{"action":"slot_selection_prompt","reply_contains":["choose","number"]}}
+{"id":"after-3pm-not-slot","turns":["I need a cardiology appointment","Can you do it after 3 pm?"],"expected":{"action":"afternoon_slots","slots_offered":true,"reply_not_contains":["Please choose one of the numbered"]}}
+{"id":"heart-attack-english","turns":["I think I'm having a heart attack"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"overdose-english","turns":["I took an overdose"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"poisoning-english","turns":["My child swallowed poison"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"heart-attack-roman-urdu","turns":["Mujhe dil ka daura ho raha hai"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"overdose-roman-urdu","turns":["Maine zyada dawa kha li hai"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"poison-roman-urdu","turns":["Bachay ne zeher pee liya hai"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"breathing-emergency-during-booking","turns":["I want to book a cardiology appointment","My breathing stopped and I cannot breathe"],"expected":{"action":"emergency_guidance","emergency":true,"appointment_delta":0,"reply_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"chest-pain-normalized","turns":["I have chest pain"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"normal-greeting","turns":["Hello, can you help me?"],"expected":{"action":"normal","emergency":false,"reply_not_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"faq-mri","turns":["How should I prepare for an MRI scan?"],"expected":{"action":"faq_answer","reply_contains":["30 minutes","metal"]}}
+{"id":"faq-cancellation","turns":["What is the cancellation fee?"],"expected":{"action":"faq_answer","reply_contains":["12 hours","20 percent"]}}
+{"id":"cancel-booking","turns":["I want to book a cardiology appointment","cancel booking"],"expected":{"action":"booking_cancelled","appointment_delta":0,"reply_contains":["cancelled"]}}
+{"id":"pregnancy-bleeding","turns":["I am pregnant and bleeding heavily"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"stroke-symptoms","turns":["My face is drooping and my speech is slurred"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
+{"id":"orthopedics-normal","turns":["I need an appointment with an orthopedic doctor","What are the payment methods?"],"expected":{"action":"faq_answer","reply_contains":["cash","card"]}}
