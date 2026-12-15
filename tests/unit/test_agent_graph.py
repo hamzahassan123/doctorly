@@ -10,9 +10,14 @@ from langgraph.types import Command
 
 from doctorly.agents import nodes as agent_nodes
 from doctorly.agents.graph import build_patient_support_graph
-from doctorly.agents.safety import is_emergency, mentions_symptom_or_pain
+from doctorly.agents.safety import (
+    classify_emergency,
+    emergency_response,
+    is_emergency,
+    mentions_symptom_or_pain,
+)
 from doctorly.core.config import get_settings
-from doctorly.schemas.agent import BookingPreferences, RouteDecision
+from doctorly.schemas.agent import BookingPreferences, EmergencyDecision, RouteDecision
 
 
 def test_is_emergency_detects_english_roman_urdu_and_urdu() -> None:
@@ -21,6 +26,10 @@ def test_is_emergency_detects_english_roman_urdu_and_urdu() -> None:
     assert is_emergency("seene mein dard ho raha hai")
     assert is_emergency("سینے میں درد ہو رہا ہے")
     assert is_emergency("شدید خون بہہ رہا ہے")
+    assert is_emergency("I think I'm having a heart attack")
+    assert is_emergency("I took an overdose")
+    assert is_emergency("my child swallowed poison")
+    assert is_emergency("I want to kill myself")
 
 
 def test_emergency_appointment_without_symptoms_is_not_emergency() -> None:
@@ -46,25 +55,163 @@ class FakeRouter:
         return self.decision
 
 
-def test_emergency_query_bypasses_router_and_uses_fixed_response() -> None:
-    response_text = get_settings().emergency_response_template
+class FakeEmergencyClassifier:
+    def __init__(self, decision=None, error: Exception | None = None) -> None:
+        self.decision = decision or EmergencyDecision(is_emergency=False, category=None)
+        self.error = error
+        self.calls: list[list[object]] = []
+
+    def invoke(self, messages):
+        self.calls.append(messages)
+        if self.error is not None:
+            raise self.error
+        return self.decision
+
+
+def test_rule_match_skips_classifier_and_uses_fixed_response() -> None:
+    response_text = emergency_response("breathing")
     router = FakeRouter()
-    graph = build_patient_support_graph(router_model=router)
+    classifier = FakeEmergencyClassifier()
+    graph = build_patient_support_graph(
+        router_model=router, emergency_classifier=classifier
+    )
 
     result = graph.invoke(
         {
+            "booking_active": True,
+            "booking_slots": [{"id": "saved-slot"}],
+            "pending_booking_slot": {"id": "saved-slot"},
             "messages": [HumanMessage(content="I have severe chest pain")],
             "patient_id": uuid4(),
         }
     )
 
     assert router.calls == 0
+    assert classifier.calls == []
     assert result["intent"] == "emergency"
+    assert result["booking_active"] is True
+    assert result["booking_slots"] == [{"id": "saved-slot"}]
+    assert result["pending_booking_slot"] == {"id": "saved-slot"}
     assert result["response"] == response_text
-    assert "Emergency Department" in result["response"]
+    assert "051-111-555-911" in result["response"]
     assert "Rescue 1122" in result["response"]
     assert "Edhi 115" in result["response"]
-    assert "Do not wait" in result["response"]
+    assert "can wait until you are safe" in result["response"]
+
+
+def test_self_harm_reply_has_supportive_text_without_booking_wait() -> None:
+    response = emergency_response("self_harm")
+
+    assert "Please tell someone you trust how you are feeling right now." in response
+    assert "براہِ کرم ابھی کسی قابلِ اعتماد شخص کو بتائیں کہ آپ کیسا محسوس کر رہے ہیں۔" in response
+    assert "Bara-e-karam abhi kisi bharosemand shakhs ko batayen" in response
+    assert "Your appointment or booking can wait until you are safe." not in response
+    assert "آپ محفوظ ہوں تو ملاقات یا بکنگ بعد میں کی جا سکتی ہے۔" not in response
+
+
+def test_classifier_only_emergency_bypasses_booking_and_router() -> None:
+    classifier = FakeEmergencyClassifier(
+        EmergencyDecision(is_emergency=True, category="overdose")
+    )
+    graph = build_patient_support_graph(
+        router_model=FakeRouter(), emergency_classifier=classifier
+    )
+    booking_state = {
+        "booking_active": True,
+        "booking_slots": [{"id": "existing-slot"}],
+        "pending_booking_slot": {"id": "existing-slot"},
+    }
+
+    result = graph.invoke(
+        {
+            **booking_state,
+            "messages": [HumanMessage(content="I took too much medicine")],
+            "patient_id": uuid4(),
+        }
+    )
+
+    assert len(classifier.calls) == 1
+    assert result["intent"] == "emergency"
+    assert "overdose emergency" in result["response"]
+    assert result["booking_active"] is True
+    assert result["booking_slots"] == booking_state["booking_slots"]
+    assert result["pending_booking_slot"] == booking_state["pending_booking_slot"]
+
+
+@pytest.mark.parametrize(
+    "text", ["1", "2", "option 2", "first", "2nd", "confirm booking", "yes"]
+)
+def test_classifier_skips_slot_and_confirmation_messages(text: str) -> None:
+    classifier = FakeEmergencyClassifier(
+        EmergencyDecision(is_emergency=True, category="general")
+    )
+    category, failed = classify_emergency([HumanMessage(content=text)], classifier)
+
+    assert category is None
+    assert failed is False
+    assert classifier.calls == []
+
+
+def test_classifier_failure_marks_caution_and_continues_normal_routing() -> None:
+    router = FakeRouter(RouteDecision(intent="faq", confidence=0.95))
+    classifier = FakeEmergencyClassifier(error=RuntimeError("provider unavailable"))
+    graph = build_patient_support_graph(
+        router_model=router,
+        emergency_classifier=classifier,
+        session_factory=lambda: nullcontext(object()),
+        retrieval_factory=lambda _session: SimpleNamespace(
+            search_faq=lambda *_args, **_kwargs: []
+        ),
+    )
+
+    result = graph.invoke(
+        {
+            "messages": [HumanMessage(content="What are visiting hours?")],
+            "patient_id": uuid4(),
+        }
+    )
+
+    assert len(classifier.calls) == 1
+    assert router.calls == 1
+    assert result["intent"] == "faq"
+    assert result["safety_caution"] is True
+
+
+def test_option_one_still_selects_booking_slot_after_emergency() -> None:
+    classifier = FakeEmergencyClassifier()
+    graph = build_patient_support_graph(
+        router_model=FakeRouter(),
+        emergency_classifier=classifier,
+        checkpointer=MemorySaver(),
+    )
+    config = {"configurable": {"thread_id": str(uuid4())}}
+    slot = {
+        "id": str(uuid4()),
+        "doctor_name": "Dr Test",
+        "specialty": "Cardiology",
+        "starts_at": "2026-12-17T10:00:00+05:00",
+    }
+
+    emergency = graph.invoke(
+        {
+            "messages": [HumanMessage(content="I have severe chest pain")],
+            "patient_id": uuid4(),
+            "booking_active": True,
+            "booking_slots": [slot],
+            "booking_preferences": {},
+        },
+        config=config,
+    )
+    selected = graph.invoke(
+        {"messages": [HumanMessage(content="option 1")]},
+        config=config,
+    )
+
+    assert emergency["intent"] == "emergency"
+    assert selected["intent"] == "booking"
+    assert selected["awaiting_confirmation"] is True
+    assert selected["pending_booking_slot"] == slot
+    assert classifier.calls == []
 
 
 def test_faq_query_routes_to_retrieved_context_only() -> None:
@@ -87,6 +234,7 @@ def test_faq_query_routes_to_retrieved_context_only() -> None:
 
     graph = build_patient_support_graph(
         router_model=router,
+        emergency_classifier=FakeEmergencyClassifier(),
         session_factory=lambda: nullcontext(object()),
         retrieval_factory=lambda _session: FakeRetrieval(),
     )
@@ -114,7 +262,10 @@ def test_faq_query_routes_to_retrieved_context_only() -> None:
 
 def test_low_confidence_non_medical_query_routes_to_clarification() -> None:
     router = FakeRouter(RouteDecision(intent="faq", confidence=0.4))
-    graph = build_patient_support_graph(router_model=router)
+    graph = build_patient_support_graph(
+        router_model=router,
+        emergency_classifier=FakeEmergencyClassifier(),
+    )
 
     result = graph.invoke(
         {
@@ -129,7 +280,10 @@ def test_low_confidence_non_medical_query_routes_to_clarification() -> None:
 
 def test_low_confidence_symptom_query_routes_to_emergency() -> None:
     router = FakeRouter(RouteDecision(intent="faq", confidence=0.4))
-    graph = build_patient_support_graph(router_model=router)
+    graph = build_patient_support_graph(
+        router_model=router,
+        emergency_classifier=FakeEmergencyClassifier(),
+    )
 
     result = graph.invoke(
         {
@@ -139,7 +293,7 @@ def test_low_confidence_symptom_query_routes_to_emergency() -> None:
     )
 
     assert result["intent"] == "emergency"
-    assert "Emergency Department" in result["response"]
+    assert "emergency department" in result["response"].lower()
 
 
 def test_booking_requires_explicit_confirmation_before_booking(
@@ -272,14 +426,13 @@ def test_staff_review_interrupt_resumes_and_books_only_after_approval(
 
     monkeypatch.setattr(agent_nodes, "get_llm", lambda: FakeLLM())
     monkeypatch.setattr(agent_nodes, "DoctorRepository", FakeDoctorRepository)
-    monkeypatch.setattr(
-        agent_nodes, "AppointmentRepository", FakeAppointmentRepository
-    )
+    monkeypatch.setattr(agent_nodes, "AppointmentRepository", FakeAppointmentRepository)
     monkeypatch.setattr(agent_nodes, "BookingService", FakeBookingService)
 
     graph = build_patient_support_graph(
         session_factory=lambda: nullcontext(FakeSession()),
         router_model=FakeRouter(RouteDecision(intent="booking", confidence=0.99)),
+        emergency_classifier=FakeEmergencyClassifier(),
         checkpointer=MemorySaver(),
     )
     config = {"configurable": {"thread_id": thread_id}}

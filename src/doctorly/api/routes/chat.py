@@ -6,15 +6,18 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from langchain_core.messages import HumanMessage
-from langgraph.types import Command
+from langchain_core.messages import AIMessage, HumanMessage
 from sse_starlette.event import ServerSentEvent
 from sse_starlette.sse import EventSourceResponse
 from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
 from doctorly.agents.graph import patient_support_graph
-from doctorly.core.config import get_settings
+from doctorly.agents.safety import (
+    classify_emergency,
+    classifier_caution,
+    emergency_response,
+)
 from doctorly.core.llm import LLMConfigurationError
 from doctorly.core.security import require_patient
 from doctorly.db.session import get_session
@@ -42,7 +45,10 @@ def graph_for_request(request: Request):
 
 
 def _sse(event: str, payload: dict[str, object]) -> ServerSentEvent:
-    return ServerSentEvent(event=event, data=json.dumps(payload, default=str))
+    return ServerSentEvent(
+        event=event,
+        data=json.dumps(payload, default=str, ensure_ascii=False),
+    )
 
 
 def _assistant_message_id(conversation_id: UUID, client_message_id: UUID) -> UUID:
@@ -93,16 +99,25 @@ async def _run_graph(
     }
     final_output: dict[str, object] | None = None
     interrupted = False
+    safety_caution_needed = False
     async for update_data in graph.astream(
         input_state,
         config=config,
         stream_mode="updates",
     ):
+        safety_caution_needed = safety_caution_needed or any(
+            isinstance(node_output, dict) and node_output.get("safety_caution") is True
+            for node_output in update_data.values()
+        )
         if await request.is_disconnected():
             return None, False
         if "__interrupt__" in update_data:
             interrupted = True
         final_output = _result_from_update(update_data) or final_output
+    if safety_caution_needed and final_output is None:
+        final_output = {}
+    if final_output is not None and safety_caution_needed:
+        final_output["safety_caution"] = True
     return final_output, interrupted
 
 
@@ -136,6 +151,100 @@ def _release_turn(session: Session, conversation_id: UUID) -> None:
         .values(active_turn_id=None, active_turn_until=None)
     )
     session.commit()
+
+
+def _pending_review_emergency(
+    request: Request,
+    session: Session,
+    conversation: Conversation,
+    patient: User,
+    client_message_id: UUID,
+    message: str,
+) -> tuple[ConversationMessage, dict[str, object]] | None:
+    repository = ConversationRepository(session)
+    existing_user = repository.get_message_by_client_id(
+        conversation.id, client_message_id
+    )
+    if existing_user is not None and existing_user.content != message:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This message identifier was already used for different content",
+        )
+
+    assistant_id = _assistant_message_id(conversation.id, client_message_id)
+    existing_assistant = repository.get_message_by_id(conversation.id, assistant_id)
+    if existing_assistant is not None:
+        return existing_assistant, existing_assistant.metadata_json
+
+    history = [
+        HumanMessage(content=item.content)
+        if item.role == "user"
+        else AIMessage(content=item.content)
+        for item in conversation.messages
+    ]
+    if existing_user is None:
+        history.append(HumanMessage(content=message))
+    category, classifier_failed = classify_emergency(
+        history[-8:],
+        classifier=getattr(request.app.state, "emergency_classifier", None),
+    )
+    if category is None and not classifier_failed:
+        return None
+
+    if not _acquire_turn(session, conversation, client_message_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Another message is being processed for this conversation",
+        )
+    if existing_user is None:
+        repository.add_user_message(conversation.id, client_message_id, message)
+    if category is None:
+        response_text = classifier_caution()
+        result: dict[str, object] = {
+            "intent": "clarifying",
+            "retrieved_context": [],
+            "available_slots": [],
+            "safety_caution": True,
+        }
+    else:
+        response_text = emergency_response(category)
+        result = {
+            "intent": "emergency",
+            "category": category,
+            "retrieved_context": [],
+            "available_slots": [],
+        }
+    assistant_message = repository.add_assistant_message(
+        conversation.id,
+        assistant_id,
+        response_text,
+        result,
+    )
+    conversation.updated_at = datetime.now(UTC)
+    conversation.active_turn_id = None
+    conversation.active_turn_until = None
+    session.commit()
+    session.refresh(assistant_message)
+    return assistant_message, result
+
+
+def _stored_message_stream(
+    conversation_id: UUID,
+    message: ConversationMessage,
+    result: dict[str, object],
+) -> EventSourceResponse:
+    async def event_generator():
+        yield _sse(
+            "message",
+            {
+                "conversation_id": str(conversation_id),
+                "message": _message_payload(message),
+                "result": result,
+            },
+        )
+        yield _sse("done", {"status": "complete"})
+
+    return EventSourceResponse(event_generator())
 
 
 async def _stream_message(
@@ -235,12 +344,20 @@ async def _stream_message(
                     "retrieved_context": output.get("retrieved_context", []),
                     "available_slots": output.get("available_slots", []),
                 }
+                if output.get("safety_caution") is True:
+                    result["safety_caution"] = True
                 if "appointment_id" in output:
                     result["appointment_id"] = output["appointment_id"]
                 if "awaiting_confirmation" in output:
                     result["awaiting_confirmation"] = output["awaiting_confirmation"]
+                if output.get("emergency_category"):
+                    result["category"] = output["emergency_category"]
             else:
                 raise RuntimeError("The patient-support graph returned no response")
+
+            if output is not None and output.get("safety_caution") is True:
+                response_text = f"{response_text}\n\n{classifier_caution()}"
+                result["safety_caution"] = True
 
             with Session(bind=session.get_bind()) as write_session:
                 write_repository = ConversationRepository(write_session)
@@ -373,6 +490,17 @@ async def send_conversation_message(
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     if conversation.review_status == "pending_review":
+        stored_reply = _pending_review_emergency(
+            http_request,
+            session,
+            conversation,
+            patient,
+            request.client_message_id,
+            request.message,
+        )
+        if stored_reply is not None:
+            assistant_message, result = stored_reply
+            return _stored_message_stream(conversation_id, assistant_message, result)
         raise HTTPException(
             status_code=409,
             detail="This conversation is waiting for staff review",

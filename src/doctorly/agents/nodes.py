@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langgraph.types import interrupt
 from sqlalchemy.orm import Session
 
-from doctorly.agents.safety import mentions_symptom_or_pain
+from doctorly.agents.safety import emergency_response, mentions_symptom_or_pain
 from doctorly.agents.state import AgentState
 from doctorly.core.config import get_settings
 from doctorly.core.llm import get_llm
@@ -63,12 +63,14 @@ def _route_system_prompt() -> str:
     )
 
 
-def emergency_node(_state: AgentState) -> dict[str, object]:
-    message = AIMessage(content=get_settings().emergency_response_template)
+def emergency_node(state: AgentState) -> dict[str, object]:
+    response = emergency_response(state.get("emergency_category"))
+    message = AIMessage(content=response)
     return {
         "messages": [message],
         "intent": "emergency",
-        "response": get_settings().emergency_response_template,
+        "emergency_category": state.get("emergency_category") or "general",
+        "response": response,
         "retrieved_context": [],
         "available_slots": [],
     }
@@ -175,7 +177,10 @@ def make_booking_node(
                         "reason": "Patient requested staff review before booking.",
                     }
                 )
-                if not isinstance(decision, dict) or decision.get("approved") is not True:
+                if (
+                    not isinstance(decision, dict)
+                    or decision.get("approved") is not True
+                ):
                     return _booking_result(
                         "Staff did not approve this booking request. No appointment "
                         "was created.",
@@ -189,9 +194,7 @@ def make_booking_node(
             patient_id = state["patient_id"]
             conversation_id = state["conversation_id"]
             slot_id = UUID(selected_slot["id"])
-            request_id = uuid5(
-                NAMESPACE_URL, f"doctorly:{conversation_id}:{slot_id}"
-            )
+            request_id = uuid5(NAMESPACE_URL, f"doctorly:{conversation_id}:{slot_id}")
             with session_factory() as session:
                 patient = session.get(User, patient_id)
                 if patient is None:
@@ -272,9 +275,7 @@ def make_booking_node(
                 booking_preferences=preferences.model_dump(mode="json"),
                 booking_slots=state.get("booking_slots", []),
                 pending_booking_slot={},
-                manual_review_required=bool(
-                    state.get("manual_review_required", False)
-                ),
+                manual_review_required=bool(state.get("manual_review_required", False)),
             )
 
         with session_factory() as session:
@@ -320,8 +321,7 @@ def make_booking_node(
         )
         extracted = BookingPreferences.model_validate(extracted)
         needs_staff_review = bool(
-            extracted.needs_staff_review
-            or state.get("manual_review_required", False)
+            extracted.needs_staff_review or state.get("manual_review_required", False)
         )
         if extracted.specialty is None and extracted.doctor_name is None:
             return _booking_result(
@@ -398,10 +398,13 @@ def make_booking_node(
                 "Would you like to change the date or time preference?"
             )
         else:
-            response = "I found these available slots. Please choose a number:\n" + "\n".join(
-                f"{index}. {slot['doctor_name']} ({slot['specialty']}) — "
-                f"{slot['starts_at']}"
-                for index, slot in enumerate(available_slots, start=1)
+            response = (
+                "I found these available slots. Please choose a number:\n"
+                + "\n".join(
+                    f"{index}. {slot['doctor_name']} ({slot['specialty']}) — "
+                    f"{slot['starts_at']}"
+                    for index, slot in enumerate(available_slots, start=1)
+                )
             )
 
         return _booking_result(
@@ -462,9 +465,7 @@ def _is_cancel(text: str) -> bool:
     return bool(re.fullmatch(r"(?:cancel|cancel booking|stop)", text.strip().lower()))
 
 
-def _choose_slot(
-    text: str, slots: list[dict[str, str]]
-) -> dict[str, str] | None:
+def _choose_slot(text: str, slots: list[dict[str, str]]) -> dict[str, str] | None:
     normalized = text.strip().lower()
     for slot in slots:
         if normalized == slot["id"].lower():
@@ -483,7 +484,9 @@ def _choose_slot(
             "fifth": 5,
             "5th": 5,
         }
-        number = next((value for word, value in numbers.items() if word in normalized), None)
+        number = next(
+            (value for word, value in numbers.items() if word in normalized), None
+        )
     else:
         number = int(ordinal.group(1))
     if number is None or not 1 <= number <= len(slots):

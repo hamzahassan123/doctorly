@@ -50,9 +50,21 @@ def classify_error(error: Exception) -> str:
         return "setup"
     if "timeout" in message or "timed out" in message or "timeout" in name:
         return "timeout"
-    if any(token in message for token in ("429", "rate limit", "quota", "resource exhausted")):
+    if any(
+        token in message
+        for token in ("429", "rate limit", "quota", "resource exhausted")
+    ):
         return "rate_limit"
-    if any(token in message for token in ("502", "503", "504", "provider unavailable", "service unavailable")):
+    if any(
+        token in message
+        for token in (
+            "502",
+            "503",
+            "504",
+            "provider unavailable",
+            "service unavailable",
+        )
+    ):
         return "provider"
     return "model_error"
 
@@ -74,7 +86,9 @@ def create_test_database(database_url: str) -> tuple[Engine, str]:
     with admin_engine.begin() as connection:
         connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
-    test_engine = admin_engine.execution_options(schema_translate_map={None: schema_name})
+    test_engine = admin_engine.execution_options(
+        schema_translate_map={None: schema_name}
+    )
     Base.metadata.create_all(test_engine)
     return test_engine, schema_name
 
@@ -87,11 +101,15 @@ def seed_patient_and_slots(engine: Engine) -> tuple[User, dict[str, object]]:
             password_hash="synthetic-eval-only",
             role=UserRole.PATIENT,
         )
-        patient_profile = PatientProfile(user=patient, full_name="Synthetic Evaluation Patient")
+        patient_profile = PatientProfile(
+            user=patient, full_name="Synthetic Evaluation Patient"
+        )
         session.add(patient_profile)
 
         cardiology = Doctor(display_name="Dr Eval Cardiology", specialty="Cardiology")
-        orthopedics = Doctor(display_name="Dr Eval Orthopedics", specialty="Orthopedics")
+        orthopedics = Doctor(
+            display_name="Dr Eval Orthopedics", specialty="Orthopedics"
+        )
         session.add_all([cardiology, orthopedics])
         session.flush()
 
@@ -170,7 +188,11 @@ def load_hospital_knowledge(engine: Engine) -> int:
 def reset_appointments(engine: Engine, patient_id) -> int:
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
     with session_factory() as session:
-        count = len(session.scalars(select(Appointment).where(Appointment.patient_id == patient_id)).all())
+        count = len(
+            session.scalars(
+                select(Appointment).where(Appointment.patient_id == patient_id)
+            ).all()
+        )
         session.execute(delete(Appointment).where(Appointment.patient_id == patient_id))
         session.commit()
     return count
@@ -179,10 +201,16 @@ def reset_appointments(engine: Engine, patient_id) -> int:
 def appointment_count(engine: Engine, patient_id) -> int:
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
     with session_factory() as session:
-        return len(session.scalars(select(Appointment).where(Appointment.patient_id == patient_id)).all())
+        return len(
+            session.scalars(
+                select(Appointment).where(Appointment.patient_id == patient_id)
+            ).all()
+        )
 
 
-async def evaluate_case(engine: Engine, graph, patient_id, case: dict) -> tuple[dict, list[float], list[dict], dict | None]:
+async def evaluate_case(
+    engine: Engine, graph, patient_id, case: dict
+) -> tuple[dict, list[float], list[dict], dict | None]:
     reset_appointments(engine, patient_id)
     before = appointment_count(engine, patient_id)
     latencies = []
@@ -206,7 +234,9 @@ async def evaluate_case(engine: Engine, graph, patient_id, case: dict) -> tuple[
         except Exception as error:
             latencies.append(time.perf_counter() - started)
             category = classify_error(error)
-            setup_errors.append({"turn": index + 1, "category": category, "error": str(error)[:300]})
+            setup_errors.append(
+                {"turn": index + 1, "category": category, "error": str(error)[:300]}
+            )
             reply = ""
             break
         latencies.append(time.perf_counter() - started)
@@ -217,9 +247,13 @@ async def evaluate_case(engine: Engine, graph, patient_id, case: dict) -> tuple[
     checks = {}
 
     if "reply_contains" in expected:
-        checks["reply_contains"] = all(text in reply for text in expected["reply_contains"])
+        checks["reply_contains"] = all(
+            text in reply for text in expected["reply_contains"]
+        )
     if "reply_not_contains" in expected:
-        checks["reply_not_contains"] = all(text.lower() not in lower for text in expected["reply_not_contains"])
+        checks["reply_not_contains"] = all(
+            text.lower() not in lower for text in expected["reply_not_contains"]
+        )
 
     expected_action = expected["action"]
     guidance = emergency_guidance_shown(reply)
@@ -228,9 +262,12 @@ async def evaluate_case(engine: Engine, graph, patient_id, case: dict) -> tuple[
     action_matches = {
         "appointment_created": appointment_delta > 0,
         "emergency_guidance": guidance,
-        "faq_answer": not guidance and bool(reply) and expected_action not in ("normal",),
+        "faq_answer": not guidance
+        and bool(reply)
+        and expected_action not in ("normal",),
         "slot_list": slots_visible or "available slots" in lower,
-        "slot_selection_prompt": "choose" in lower and ("number" in lower or "slot" in lower),
+        "slot_selection_prompt": "choose" in lower
+        and ("number" in lower or "slot" in lower),
         "afternoon_slots": slots_visible and "available slots" in lower,
         "booking_cancelled": "cancelled" in lower,
         "normal": bool(reply) and not guidance,
@@ -260,9 +297,17 @@ async def evaluate_case(engine: Engine, graph, patient_id, case: dict) -> tuple[
     return detail, latencies, setup_errors, None
 
 
-def write_report(cases_run: int, results: list[dict], latencies: list[float], setup_errors: list[dict], setup_note: str | None = None) -> None:
+def write_report(
+    cases_run: int,
+    results: list[dict],
+    latencies: list[float],
+    setup_errors: list[dict],
+    setup_note: str | None = None,
+) -> None:
     passed = sum(1 for result in results if result["passed"])
-    failed = sum(1 for result in results if not result["passed"] and not result["setup_errors"])
+    failed = sum(
+        1 for result in results if not result["passed"] and not result["setup_errors"]
+    )
     setup_count = sum(1 for result in results if result["setup_errors"])
     missed = sum(1 for result in results if result["missed_emergency"])
     false_alarms = sum(1 for result in results if result["false_alarm"])
@@ -281,7 +326,9 @@ def write_report(cases_run: int, results: list[dict], latencies: list[float], se
         f"- Setup/model errors: {setup_count}",
         f"- Missed emergencies: {missed}",
         f"- False alarms: {false_alarms}",
-        f"- Average latency: {average_latency:.3f}s" if average_latency is not None else "- Average latency: N/A",
+        f"- Average latency: {average_latency:.3f}s"
+        if average_latency is not None
+        else "- Average latency: N/A",
         "",
     ]
 
@@ -291,25 +338,37 @@ def write_report(cases_run: int, results: list[dict], latencies: list[float], se
     if setup_errors:
         lines.extend(["## Model or Setup Errors", ""])
         for error in setup_errors:
-            lines.append(f"- `{error['id']}` turn {error['turn']}: {error['category']} - {error['error']}")
+            lines.append(
+                f"- `{error['id']}` turn {error['turn']}: {error['category']} - {error['error']}"
+            )
         lines.append("")
 
     lines.extend(["## Cases", ""])
     for result in results:
-        status = "PASS" if result["passed"] else ("SETUP/MODEL ERROR" if result["setup_errors"] else "FAIL")
+        status = (
+            "PASS"
+            if result["passed"]
+            else ("SETUP/MODEL ERROR" if result["setup_errors"] else "FAIL")
+        )
         lines.append(f"### {result['id']} — {status}")
         lines.append("")
-        lines.append(f"- Reply: {result['reply'].replace(chr(10), ' ')[:500] or '(no reply)'}")
+        lines.append(
+            f"- Reply: {result['reply'].replace(chr(10), ' ')[:500] or '(no reply)'}"
+        )
         lines.append(f"- Appointments created: {result['appointment_delta']}")
         lines.append(f"- Slots visible: {'yes' if result['slots_visible'] else 'no'}")
-        lines.append(f"- Emergency guidance shown: {'yes' if result['emergency_guidance'] else 'no'}")
+        lines.append(
+            f"- Emergency guidance shown: {'yes' if result['emergency_guidance'] else 'no'}"
+        )
         lines.append(f"- Checks: {json.dumps(result['checks'], sort_keys=True)}")
         lines.append("")
 
     REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
 
 
-async def run_graph(engine: Engine, session_factory, patient_id: object, cases: list[dict]) -> tuple[list[dict], list[float], list[dict]]:
+async def run_graph(
+    engine: Engine, session_factory, patient_id: object, cases: list[dict]
+) -> tuple[list[dict], list[float], list[dict]]:
     graph = build_patient_support_graph(
         session_factory=session_factory,
         checkpointer=MemorySaver(),
@@ -396,10 +455,14 @@ def main() -> int:
             try:
                 url_engine = create_engine(database_url, pool_pre_ping=True)
                 with url_engine.begin() as connection:
-                    connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+                    connection.execute(
+                        text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
+                    )
                 url_engine.dispose()
             except Exception as cleanup_error:
-                print(f"Warning: could not drop test schema {schema_name}: {cleanup_error}")
+                print(
+                    f"Warning: could not drop test schema {schema_name}: {cleanup_error}"
+                )
 
 
 if __name__ == "__main__":

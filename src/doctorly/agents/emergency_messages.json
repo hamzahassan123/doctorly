@@ -1,0 +1,189 @@
+{
+  "labels": {
+    "en": "English",
+    "ur": "اردو",
+    "roman_ur": "Roman Urdu"
+  },
+  "booking_wait": {
+    "en": "Your appointment or booking can wait until you are safe.",
+    "ur": "آپ محفوظ ہوں تو ملاقات یا بکنگ بعد میں کی جا سکتی ہے۔",
+    "roman_ur": "Aap mehfooz hon to appointment ya booking baad mein ki ja sakti hai."
+  },
+  "classifier_caution": {
+    "en": "Safety check was unavailable; this is not a diagnosis. If you may be in immediate danger, contact emergency help now.",
+    "ur": "حفاظتی جانچ دستیاب نہیں تھی؛ یہ تشخیص نہیں ہے۔ اگر فوری خطرہ ہو سکتا ہے تو ابھی ہنگامی مدد سے رابطہ کریں۔",
+    "roman_ur": "Safety check dastiyab nahi thi; yeh tashkhees nahi hai. Agar foran khatra ho sakta hai to abhi emergency madad se rabta karein."
+  },
+  "contacts": {
+    "hospital": "051-111-555-911",
+    "rescue": "Rescue 1122",
+    "edhi": "Edhi 115"
+  },
+  "categories": {
+    "general": {
+      "patterns": [],
+      "guidance": {
+        "en": "Your message may describe an emergency. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام کسی ہنگامی صورتحال کی نشاندہی کر سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham kisi emergency surat-e-haal ki nishandahi kar sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "heart_attack": {
+      "patterns": [
+        "\\bheart\\s+attack\\b",
+        "\\b(?:possible|suspected)\\s+heart\\s+attack\\b",
+        "\\bdil\\s+ka\\s+dora\\b",
+        "دل\\s*کا\\s*دورہ"
+      ],
+      "guidance": {
+        "en": "Your message may describe an emergency. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام کسی ہنگامی صورتحال کی نشاندہی کر سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham kisi emergency surat-e-haal ki nishandahi kar sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "overdose": {
+      "patterns": [
+        "\\boverdose\\b",
+        "\\btook\\s+too\\s+many\\b",
+        "\\b(?:took|taken)\\s+(?:an\\s+)?overdose\\b",
+        "\\bdrug\\s+overdose\\b",
+        "\\bzyaada\\s+dawai\\b",
+        "\\bziyadah\\s+dawai\\b",
+        "\\b(?:دوا|دوائی)\\s*زیادہ\\s*مقدار\\b",
+        "اوور\\s*ڈوز"
+      ],
+      "guidance": {
+        "en": "Your message may describe an overdose emergency. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام دوا کی زائد مقدار لینے کی ہنگامی صورتحال ہو سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham dawa ki zyada miqdaar lene ki emergency surat-e-haal ho sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "poisoning": {
+      "patterns": [
+        "\\bpoison(?:ing|ed)?\\b",
+        "\\bswallowed\\s+(?:a\\s+)?poison\\b",
+        "\\bdrank\\s+(?:a\\s+)?poison\\b",
+        "\\b(?:zeher|zahar)\\b",
+        "زہر"
+      ],
+      "guidance": {
+        "en": "Your message may describe a poisoning emergency. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام زہر سے متاثر ہونے کی ہنگامی صورتحال ہو سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham zeher se mutasir hone ki emergency surat-e-haal ho sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "self_harm": {
+      "patterns": [
+        "\\b(?:suicid(?:e|al)|kill\\s+myself|end\\s+my\\s+life|self[- ]harm)\\b",
+        "\\b(?:khudkushi|apni\\s+jaan\\s+lene)\\b",
+        "خودکشی|اپنی\\s*جان\\s*لینا"
+      ],
+      "guidance": {
+        "en": "I’m sorry you’re facing this. You deserve support, and you do not have to handle this alone. If you may hurt yourself or are in immediate danger, please contact 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. If you can, stay with someone you trust. Please tell someone you trust how you are feeling right now. This service cannot provide crisis care.",
+        "ur": "مجھے افسوس ہے کہ آپ اس مشکل سے گزر رہے ہیں۔ آپ مدد اور توجہ کے مستحق ہیں، اور آپ کو یہ سب اکیلے برداشت کرنے کی ضرورت نہیں۔ اگر آپ خود کو نقصان پہنچا سکتے ہیں یا فوری خطرے میں ہیں تو ابھی 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ اگر ممکن ہو تو کسی قابلِ اعتماد شخص کے ساتھ رہیں۔ براہِ کرم ابھی کسی قابلِ اعتماد شخص کو بتائیں کہ آپ کیسا محسوس کر رہے ہیں۔ یہ سروس بحرانی نگہداشت فراہم نہیں کرتی۔",
+        "roman_ur": "Mujhe afsos hai ke aap is mushkil se guzar rahe hain. Aap madad aur tawajjoh ke mustahiq hain, aur aap ko yeh sab akelay bardasht karne ki zaroorat nahi. Agar aap khud ko nuqsan pohancha sakte hain ya foran khatre mein hain to abhi 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Agar mumkin ho to kisi bharosemand shakhs ke saath rahen. Bara-e-karam abhi kisi bharosemand shakhs ko batayen ke aap is waqt kaisa mehsoos kar rahe hain. Yeh service crisis care nahi deti."
+      }
+    },
+    "breathing": {
+      "patterns": [
+        "\\bchest\\s+(?:pain|pressure|tightness)\\b",
+        "\\b(?:severe\\s+)?(?:difficulty|trouble)\\s+breathing\\b",
+        "\\b(?:can'?t|cannot|unable\\s+to)\\s+breathe\\b",
+        "\\bshortness\\s+of\\s+breath\\b",
+        "\\bnot\\s+breathing\\b",
+        "\\bsaans\\s+(?:nahi|nahin|na)\\s+aa?\\s+r(?:ahi|ahi)\\b",
+        "\\bsaans\\s+(?:nahi|nahin)\\s+aa\\s+rahi\\b",
+        "\\bsaans\\s+ruk\\s+r(?:ahi|ahi)\\s+(?:hai|hy)\\b",
+        "\\bseene?\\s+mein\\s+(?:bohat\\s+)?dard\\b",
+        "\\b(?:seena|seenay)\\s+(?:mein\\s+)?dard\\b",
+        "سینے\\s*میں\\s*درد",
+        "(?:سانس|نَفَس)\\s*(?:نہیں|نہيں)\\s*آ\\s*رہی",
+        "سانس\\s*رک\\s*رہی"
+      ],
+      "guidance": {
+        "en": "Your message may describe a breathing or chest emergency. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام سانس یا سینے کی ہنگامی صورتحال کی نشاندہی کر سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham saans ya seene ki emergency surat-e-haal ki nishandahi kar sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "unconsciousness": {
+      "patterns": [
+        "\\b(?:unconscious|unresponsive|passed\\s+out|fainted)\\b",
+        "\\bbehosh\\s+(?:ho\\s+gaya|ho\\s+gayi|hai|hun)\\b",
+        "(?:بے\\s*ہوش|غشی)"
+      ],
+      "guidance": {
+        "en": "Your message may describe an emergency involving loss of consciousness. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام بے ہوشی کی ہنگامی صورتحال ہو سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham behoshi ki emergency surat-e-haal ho sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "bleeding": {
+      "patterns": [
+        "\\bsevere\\s+bleeding\\b",
+        "\\bbleeding\\s+(?:heavily|won'?t\\s+stop)\\b",
+        "\\b(?:bohat|shadeed)\\s+kh(?:oon|un)\\s+beh\\b",
+        "\\bkh(?:oon|un)\\s+band\\s+nahi\\s+ho\\s+raha\\b",
+        "(?:شدید\\s*)?(?:خون\\s*(?:بہہ?\\s*رہا|بہنا)|خون\\s*بند\\s*نہیں\\s*ہو\\s*رہا)"
+      ],
+      "guidance": {
+        "en": "Your message may describe a severe bleeding emergency. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام شدید خون بہنے کی ہنگامی صورتحال ہو سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham shadeed khoon behne ki emergency surat-e-haal ho sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "stroke": {
+      "patterns": [
+        "\\b(?:signs?\\s+of\\s+)?stroke\\b",
+        "\\bface\\s+droop(?:ing)?\\b",
+        "\\bslurred\\s+speech\\b",
+        "(?:فالج|لقوہ)"
+      ],
+      "guidance": {
+        "en": "Your message may describe a stroke emergency. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام فالج کی ہنگامی صورتحال ہو سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham falij ki emergency surat-e-haal ho sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "seizure": {
+      "patterns": [
+        "\\bseizure(?:s)?\\b",
+        "(?:دورہ\\s*پڑنا|مرگی\\s*کا\\s*دورہ)"
+      ],
+      "guidance": {
+        "en": "Your message may describe a seizure emergency. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام دورے کی ہنگامی صورتحال ہو سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham dore ki emergency surat-e-haal ho sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "allergy": {
+      "patterns": ["\\bsevere\\s+allergic\\s+reaction\\b", "شدید\\s*الرجی"],
+      "guidance": {
+        "en": "Your message may describe a severe allergic reaction emergency. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام شدید الرجی کی ہنگامی صورتحال ہو سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham shadeed allergy ki emergency surat-e-haal ho sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "severe_pain": {
+      "patterns": [
+        "\\b(?:severe|crushing)\\s+(?:abdominal|stomach)\\s+pain\\b",
+        "شدید\\s*پیٹ\\s*درد"
+      ],
+      "guidance": {
+        "en": "Your message may describe severe pain that needs urgent attention. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام شدید درد کی نشاندہی کر سکتا ہے جس کے لیے فوری مدد درکار ہو سکتی ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham shadeed dard ki nishandahi kar sakta hai jiske liye foran madad darkar ho sakti hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    },
+    "pregnancy": {
+      "patterns": [
+        "\\b(?:pregnancy|pregnant).{0,30}\\b(?:bleeding|severe\\s+pain)\\b"
+      ],
+      "guidance": {
+        "en": "Your message may describe an emergency during pregnancy. Please contact the hospital at 051-111-555-911, Rescue 1122, or Edhi 115 now, or go to the nearest emergency department. This service cannot diagnose or provide medical care.",
+        "ur": "آپ کا پیغام حمل کے دوران ہنگامی صورتحال ہو سکتا ہے۔ براہِ کرم ابھی ہسپتال 051-111-555-911، ریسکیو 1122، یا ایدھی 115 سے رابطہ کریں، یا قریبی ایمرجنسی شعبے جائیں۔ یہ سروس تشخیص یا طبی علاج فراہم نہیں کرتی۔",
+        "roman_ur": "Aap ka paigham hamal ke duran emergency surat-e-haal ho sakta hai. Bara-e-karam abhi hospital 051-111-555-911, Rescue 1122, ya Edhi 115 se rabta karein, ya qareebi emergency department jayen. Yeh service tashkhees ya tibbi ilaaj nahi karti."
+      }
+    }
+  }
+}

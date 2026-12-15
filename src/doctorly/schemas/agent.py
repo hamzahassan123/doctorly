@@ -11,6 +11,28 @@ class RouteDecision(ApiSchema):
     confidence: float = Field(ge=0, le=1)
 
 
+class EmergencyDecision(ApiSchema):
+    is_emergency: bool
+    category: (
+        Literal[
+            "general",
+            "heart_attack",
+            "overdose",
+            "poisoning",
+            "self_harm",
+            "breathing",
+            "unconsciousness",
+            "bleeding",
+            "stroke",
+            "seizure",
+            "allergy",
+            "severe_pain",
+            "pregnancy",
+        ]
+        | None
+    )
+
+
 class BookingPreferences(ApiSchema):
     specialty: str | None = Field(default=None, max_length=120)
     doctor_name: str | None = Field(default=None, max_length=200)

@@ -12,6 +12,8 @@ class AgentState(TypedDict):
     retrieved_context: NotRequired[list[dict[str, str]]]
     available_slots: NotRequired[list[dict[str, str]]]
     response: NotRequired[str]
+    emergency_category: NotRequired[str | None]
+    safety_caution: NotRequired[bool]
     conversation_id: NotRequired[UUID]
     booking_active: NotRequired[bool]
     booking_preferences: NotRequired[dict[str, object]]

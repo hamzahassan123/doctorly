@@ -127,13 +127,6 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GROQ_API_KEY", "DOCTORLY_GROQ_API_KEY"),
     )
     faq_max_cosine_distance: float = Field(default=0.55, gt=0, le=2)
-    emergency_response_template: str = (
-        "Your message may describe a medical emergency. Go to the Emergency "
-        "Department or call the hospital Emergency Department line "
-        "(051-111-555-911) immediately. In Pakistan, you can also call Rescue "
-        "1122 or Edhi 115. Do not wait for an appointment or a chat response. "
-        "This service cannot diagnose or provide emergency medical care."
-    )
     otel_exporter_otlp_endpoint: str | None = Field(
         default=None,
         validation_alias=AliasChoices(

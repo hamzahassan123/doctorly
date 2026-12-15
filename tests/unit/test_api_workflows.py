@@ -1,9 +1,10 @@
 import asyncio
+import hashlib
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
-import hashlib
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -12,10 +13,11 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from doctorly.agents.graph import build_patient_support_graph
+from doctorly.api.routes import chat as chat_route
 from doctorly.core.config import get_settings
 from doctorly.core.security import hash_password
 from doctorly.db.session import get_session
-from doctorly.api.routes import chat as chat_route
 from doctorly.main import app
 from doctorly.models import (
     Appointment,
@@ -23,10 +25,12 @@ from doctorly.models import (
     AuditLog,
     AvailabilitySlot,
     Base,
+    Conversation,
     Doctor,
     User,
     UserRole,
 )
+from doctorly.schemas.agent import RouteDecision
 
 
 @pytest.fixture
@@ -279,6 +283,7 @@ def test_chat_uses_authenticated_patient_id(
 
         async def astream(self, state, **kwargs):
             self.input_state = state
+            yield {"safety_gate": {"safety_caution": True}}
             yield {
                 "faq": {
                     "intent": "faq",
@@ -324,7 +329,65 @@ def test_chat_uses_authenticated_patient_id(
         stream = b"".join([chunk async for chunk in response.aiter_bytes()]).decode()
         assert "event: message" in stream
         assert "Visiting hours are 9 AM to 5 PM." in stream
+        assert "Safety check was unavailable" in stream
+        assert "حفاظتی جانچ دستیاب نہیں تھی" in stream
         assert fake_graph.input_state["patient_id"] == UUID(current_user.json()["id"])
+
+    asyncio.run(workflow())
+
+
+def test_classifier_failure_returns_fixed_safety_reply_with_caution(
+    api_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeClassifier:
+        calls = 0
+
+        def invoke(self, _messages):
+            self.calls += 1
+            raise RuntimeError("simulated classifier outage")
+
+    class FakeRouter:
+        def invoke(self, _messages):
+            return RouteDecision(intent="faq", confidence=0.4)
+
+    async def workflow() -> None:
+        AppStatus.should_exit_event = asyncio.Event()
+        registration = await api_client.post(
+            "/register",
+            json={
+                "email": "safety-fallback-patient@example.com",
+                "password": "secure-test-password-9",
+                "full_name": "Safety Fallback Patient",
+            },
+        )
+        login = await api_client.post(
+            "/login",
+            json={
+                "email": "safety-fallback-patient@example.com",
+                "password": "secure-test-password-9",
+            },
+        )
+        assert registration.status_code == 201
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        classifier = FakeClassifier()
+        graph = build_patient_support_graph(
+            router_model=FakeRouter(), emergency_classifier=classifier
+        )
+        monkeypatch.setattr(app.state, "patient_support_graph", graph, raising=False)
+        response = await api_client.post(
+            "/chat",
+            headers=headers,
+            json={"message": "I have a headache"},
+        )
+
+        assert response.status_code == 200
+        assert classifier.calls == 1
+        assert "Your message may describe an emergency" in response.text
+        assert "051-111-555-911" in response.text
+        assert "Safety check was unavailable" in response.text
+        assert "حفاظتی جانچ دستیاب نہیں تھی" in response.text
 
     asyncio.run(workflow())
 
@@ -439,6 +502,100 @@ def test_conversation_messages_persist_replay_and_enforce_ownership(
         )
         assert foreign_read.status_code == 404
         assert foreign_write.status_code == 404
+
+    asyncio.run(workflow())
+
+
+def test_pending_review_emergency_reply_is_persisted_without_resuming_review(
+    api_client: AsyncClient,
+    api_engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeEmergencyClassifier:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def invoke(self, messages):
+            self.calls += 1
+            assert "I feel like I might do something dangerous" in messages[-1].content
+            return {"is_emergency": True, "category": "self_harm"}
+
+    async def workflow() -> None:
+        AppStatus.should_exit_event = asyncio.Event()
+        classifier = FakeEmergencyClassifier()
+        monkeypatch.setattr(
+            app.state, "emergency_classifier", classifier, raising=False
+        )
+        registration = await api_client.post(
+            "/register",
+            json={
+                "email": "pending-review-patient@example.com",
+                "password": "secure-test-password-8",
+                "full_name": "Pending Review Patient",
+            },
+        )
+        login = await api_client.post(
+            "/login",
+            json={
+                "email": "pending-review-patient@example.com",
+                "password": "secure-test-password-8",
+            },
+        )
+        assert registration.status_code == 201
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        created = await api_client.post("/conversations", headers=headers, json={})
+        conversation_id = UUID(created.json()["id"])
+        with Session(api_engine) as session:
+            conversation = session.get(Conversation, conversation_id)
+            assert conversation is not None
+            conversation.review_status = "pending_review"
+            session.commit()
+
+        client_message_id = UUID("d73437e6-2720-4210-a281-2dd84344d7b4")
+        response = await api_client.post(
+            f"/conversations/{conversation_id}/messages",
+            headers=headers,
+            json={
+                "client_message_id": str(client_message_id),
+                "message": "I feel like I might do something dangerous",
+            },
+        )
+
+        assert response.status_code == 200
+        assert "You deserve support" in response.text
+        assert "آپ مدد اور توجہ کے مستحق ہیں" in response.text
+        assert "Please tell someone you trust how you are feeling right now." in response.text
+        assert "براہِ کرم ابھی کسی قابلِ اعتماد شخص کو بتائیں کہ آپ کیسا محسوس کر رہے ہیں۔" in response.text
+        assert "Your appointment or booking can wait until you are safe." not in response.text
+        assert "051-111-555-911" in response.text
+        assert classifier.calls == 1
+
+        detail = await api_client.get(
+            f"/conversations/{conversation_id}", headers=headers
+        )
+        assert detail.status_code == 200
+        assert detail.json()["conversation"]["review_status"] == "pending_review"
+        saved = detail.json()["messages"]
+        assert [item["role"] for item in saved] == ["user", "assistant"]
+        assert saved[-1]["metadata_json"]["intent"] == "emergency"
+        assert saved[-1]["metadata_json"]["category"] == "self_harm"
+        data_line = next(
+            line.removeprefix("data: ")
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        )
+        assert json.loads(data_line)["message"]["content"] == saved[-1]["content"]
+
+        replay = await api_client.post(
+            f"/conversations/{conversation_id}/messages",
+            headers=headers,
+            json={
+                "client_message_id": str(client_message_id),
+                "message": "I feel like I might do something dangerous",
+            },
+        )
+        assert replay.status_code == 200
+        assert classifier.calls == 1
 
     asyncio.run(workflow())
 
