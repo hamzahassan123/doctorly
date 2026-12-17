@@ -1,147 +1,110 @@
 # Doctorly
 
-Doctorly is an outpatient appointment and patient-support platform. It combines
-a deterministic FastAPI backend for authentication and booking with a
-LangGraph-based patient-support agent, a React patient/staff frontend, and
-PostgreSQL with pgvector for policy retrieval.
+Doctorly is a portfolio project for an outpatient appointment and patient-support workflow. It combines a React frontend with a FastAPI backend, SQLAlchemy/PostgreSQL storage, pgvector FAQ retrieval, and a LangGraph patient-support agent.
 
-> **Development and privacy notice:** this is a project under active
-> development, not a certified clinical system. Do not enter real patient
-> information or rely on it for medical advice or emergency response. The
-> emergency response directs users to local emergency care; it does not replace
-> emergency services.
+The code supports patient registration and login, doctor and appointment-slot discovery, slot booking, appointment listing, conversation history, FAQ retrieval, patient preference consent, and staff appointment management. A routine chat booking needs explicit patient confirmation. It does not require routine staff approval.
+
+> Development project only. Do not enter real patient information or rely on Doctorly for diagnosis or emergency response.
 
 ## Architecture
 
-```text
-Patient / staff browser
-        │
-        ▼
-React + TypeScript frontend
-        │ JSON API + Server-Sent Events
-        ▼
-FastAPI ─────────────── LangGraph patient-support flow
-   │                     ├─ emergency phrase guardrail
-   │                     ├─ configurable LLM intent routing
-   │                     ├─ pgvector FAQ retrieval
-   │                     └─ appointment availability lookup
-   ├─ deterministic auth, authorization, booking, audit
-   ├─ SQLAlchemy + Alembic
-   └─ async SMTP appointment confirmation with ICS invite
-        │
-        ▼
-PostgreSQL + pgvector                 Redis
+```mermaid
+flowchart LR
+    Patient["Patient browser"]
+    Staff["Staff browser"]
+    React["React + TypeScript frontend"]
+    FastAPI["FastAPI API"]
+    Auth["Auth and patient/staff authorization"]
+    Graph["LangGraph patient-support agent"]
+    Safety["Emergency safety gate"]
+    Tools["Deterministic tools"]
+    Booking["Booking service"]
+    Retrieval["FAQ retrieval"]
+    Postgres["PostgreSQL + pgvector"]
+    SMTP["Optional SMTP"]
+    Trace["Optional LangSmith / OTLP"]
+
+    Patient --> React
+    Staff --> React
+    React -->|HTTP and SSE| FastAPI
+    FastAPI --> Auth
+    FastAPI --> Graph
+    Graph --> Safety
+    Safety --> Tools
+    Tools --> Booking
+    Tools --> Retrieval
+    Auth --> Postgres
+    Booking --> Postgres
+    Retrieval --> Postgres
+    Booking -->|async confirmation email| SMTP
+    FastAPI -.-> Trace
+    Graph -.-> Trace
 ```
 
-- **API:** FastAPI, Pydantic, SQLAlchemy, Alembic, and JWT bearer
-  authentication. Booking rules and staff authorization are enforced in the
-  backend, not by the frontend.
-- **Patient support:** LangGraph checks emergency phrases before LLM routing.
-  FAQ answers are sourced from retrieved hospital knowledge-base documents;
-  they are not generated from the model's general knowledge. Appointment
-  intent lists real available database slots.
-- **Retrieval:** `sentence-transformers` generates 384-dimensional
-  `all-MiniLM-L6-v2` embeddings. PostgreSQL/pgvector performs cosine retrieval
-  and uses an HNSW index.
-- **Web client:** React, TypeScript, Vite, Tailwind CSS, TanStack Query, and
-  React Router. Patient routes cover sign-in, registration, chat, and booking;
-  staff routes provide protected appointment management.
-- **Operations:** Dockerfiles, local and production Compose definitions, GitHub
-  Actions CI, structured JSON logs, optional OpenTelemetry export, and optional
-  LangSmith tracing.
+Key implementation areas:
 
-See [docs/architecture.md](docs/architecture.md) for additional domain and API
-details, and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the AWS deployment
-plan.
+- `src/doctorly/api/routes/`: FastAPI authentication, catalog, appointment, chat, preference, health, and staff routes.
+- `src/doctorly/agents/`: LangGraph state, safety gate, tool-calling agent, and tool implementations.
+- `src/doctorly/services/` and `src/doctorly/repositories/`: deterministic business logic and database queries.
+- `src/doctorly/models/` and `alembic/`: SQLAlchemy entities and versioned schema migrations.
+- `frontend/src/`: React patient and staff screens.
+- `evals/`: PostgreSQL-backed baseline evaluation runner and cases.
 
-## Repository layout
+## Requirements
 
-```text
-alembic/                    Database migrations
-docs/                       Architecture and operations documentation
-frontend/                   React/Vite patient and staff application
-scripts/                    FAQ ingestion utilities and source data
-src/doctorly/
-  agents/                   LangGraph state, nodes, graph, and safety checks
-  api/routes/               FastAPI route handlers
-  core/                     Settings, LLM factory, and security
-  db/                       SQLAlchemy engine and session
-  models/                   ORM entities and enums
-  repositories/             Persistence queries
-  schemas/                  API contracts
-  services/                 Auth, bookings, email, embeddings, retrieval
-tests/
-  unit/                     Unit and API workflow tests
-  integration/              PostgreSQL booking and retrieval tests
-```
+- Python 3.12 or newer
+- `uv`
+- Node.js 20 or newer and npm
+- Docker with Docker Compose for the local PostgreSQL/pgvector and Redis services
 
-## Prerequisites
+Redis is listed in the Compose stack, but application code does not currently consume it.
 
-- Python 3.12+
-- [uv](https://docs.astral.sh/uv/)
-- Node.js 20+ and npm (frontend)
-- Docker Compose and sufficient disk space for local PostgreSQL and the CPU
-  PyTorch / sentence-transformers dependencies, or an externally reachable
-  PostgreSQL instance with pgvector and Redis
+## Run locally
 
-## Local development
+### Backend
 
-### Backend and supporting services
-
-1. Copy the example environment file and replace the development signing key.
-   The example contains dummy values only; never use them outside a disposable
-   local environment.
+1. Create `.env` from the example:
 
    ```powershell
    Copy-Item .env.example .env
+   ```
+
+2. Replace the placeholder JWT secret and model credentials. Generate a local secret with:
+
+   ```powershell
    uv run python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
 
-   Put the generated value in `DOCTORLY_JWT_SECRET_KEY` in `.env`. The key must
-   contain at least 32 bytes. Keep `.env` private and untracked.
-
-2. Start PostgreSQL/pgvector and Redis:
+3. Start PostgreSQL and pgvector:
 
    ```powershell
    docker compose up -d db redis
    ```
 
-3. Install backend and development dependencies, migrate the database, and
-   start the API:
+4. Install dependencies and apply migrations:
 
    ```powershell
    uv sync --group dev
    uv run alembic upgrade head
+   ```
+
+5. Start the API:
+
+   ```powershell
    uv run uvicorn doctorly.main:app --reload
    ```
 
-   The API is available at `http://localhost:8000`. Check `GET /health` for
-   liveness and `GET /health/ready` for database readiness. API docs are at
-   `http://localhost:8000/docs`.
+The API is at `http://localhost:8000`; interactive docs are at `http://localhost:8000/docs`. `GET /health` is the liveness check and `GET /health/ready` checks database readiness.
 
-   To use the full local stack instead, `docker compose up --build` starts the
-   API, database, and Redis. Apply migrations with
-   `docker compose exec api alembic upgrade head`.
+To run the Compose API as well:
 
-4. Configure a currently supported model with `LLM_PROVIDER=google` and
-  `LLM_MODEL`, then supply `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Emergency
-  phrase detection and the fixed emergency response do not require a provider
-  key. OpenAI and Groq keys are also represented in the settings, but their
-  LangChain integrations must be added before selecting those providers.
+```powershell
+docker compose up --build
+```
 
-5. To seed the hospital FAQ knowledge base, after migrations:
-
-   ```powershell
-   uv run python scripts/ingest_faqs.py
-   ```
-
-   This reads `scripts/data/hospital_kb.json`, embeds the title and content, and
-   upserts documents by their stable title-derived key. The first run may
-   download the embedding model and require substantial disk space.
+For the local database, create a synthetic staff account only through a trusted development process or database provisioning. Public registration creates patient accounts and cannot assign the staff role.
 
 ### Frontend
-
-In another terminal:
 
 ```powershell
 Set-Location frontend
@@ -149,36 +112,92 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:5173`. The frontend currently calls
-`http://localhost:8000` directly; the API CORS policy allows this local origin.
-See [frontend/README.md](frontend/README.md) for the frontend feature summary.
+Open `http://localhost:5173`. The frontend uses `VITE_API_URL` and defaults to `http://localhost:8000`.
+
+## Environment variables
+
+The source of truth is `.env.example` and `src/doctorly/core/config.py`.
+
+### Database and authentication
+
+| Variable | Purpose |
+|---|---|
+| `DOCTORLY_DATABASE_URL` | SQLAlchemy/PostgreSQL database URL |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Local Compose database values |
+| `DOCTORLY_JWT_SECRET_KEY` | JWT signing secret; use at least 32 bytes in production |
+| `DOCTORLY_JWT_ACCESS_TOKEN_MINUTES` | Access-token lifetime; default is 30 minutes |
+| `CORS_ORIGINS` | Comma-separated allowed frontend origins |
+
+### LLM
+
+| Variable | Purpose |
+|---|---|
+| `LLM_PROVIDER` | Configured provider name; Google Gemini is the default |
+| `LLM_MODEL` | Model name |
+| `DOCTORLY_LLM_TIMEOUT_SECONDS` | Provider timeout |
+| `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Gemini credentials |
+| `OPENAI_API_KEY` | OpenAI credential if an integration is added and selected |
+| `GROQ_API_KEY` | Groq credential if an integration is added and selected |
+| `DOCTORLY_HOSPITAL_TIMEZONE` | Hospital-local timezone; default is `Asia/Karachi` |
+
+OpenAI and Groq settings exist in the configuration, but the current provider implementation is Google-focused. Their full runtime support is not verified.
+
+### Retrieval, tracing, and logging
+
+| Variable | Purpose |
+|---|---|
+| `OTEL_SERVICE_NAME` | OpenTelemetry service name |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional OTLP/HTTP trace endpoint |
+| `LANGSMITH_TRACING` | Enables LangSmith tracing when true |
+| `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` | Optional LangSmith settings |
+| `LANGSMITH_HIDE_INPUTS`, `LANGSMITH_HIDE_OUTPUTS` | Privacy controls for LangSmith |
+| `LOG_LEVEL` | Structured application log level |
+
+Tracing configuration exists. Exported trace contents and deployed privacy behavior are not verified.
+
+### Email
+
+| Variable | Purpose |
+|---|---|
+| `SMTP_HOST`, `SMTP_PORT` | SMTP server |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | SMTP credentials |
+| `SMTP_USE_TLS` | Enables TLS |
+| `EMAIL_FROM` | Sender address |
+
+Email delivery is optional; missing SMTP credentials disable sending.
+
+## Seed FAQ documents
+
+After migrations:
+
+```powershell
+uv run python scripts/ingest_faqs.py
+```
+
+The script reads `scripts/data/hospital_kb.json`, creates embeddings, and upserts FAQ documents. The first run may download the local sentence-transformer model.
 
 ## Tests
 
-Run unit and API workflow tests with:
+Run the backend unit and integration test suite:
 
 ```powershell
 uv sync --group dev
 uv run pytest
 ```
 
-PostgreSQL integration tests are skipped unless `TEST_DATABASE_URL` is set.
-They create uniquely named temporary schemas and drop only those schemas when
-finished. For local Docker Compose PostgreSQL, use:
+PostgreSQL integration tests require `TEST_DATABASE_URL`. Without it, database-dependent tests are skipped where implemented.
+
+Example for local Compose PostgreSQL:
 
 ```powershell
 $env:TEST_DATABASE_URL = "postgresql+psycopg://doctorly:doctorly@localhost:5432/doctorly"
-uv run alembic upgrade head
 uv run pytest
 Remove-Item Env:TEST_DATABASE_URL
 ```
 
-The test database user needs permission to create and drop schemas. The
-retrieval integration test additionally requires the pgvector extension; the
-Alembic migrations install it. Do not point integration tests at production
-data.
+Use only a disposable test database or temporary schema. Integration tests should not target production data.
 
-Frontend checks:
+Run frontend checks:
 
 ```powershell
 Set-Location frontend
@@ -187,48 +206,31 @@ npm run lint
 npm run build
 ```
 
-GitHub Actions runs backend tests with a temporary PostgreSQL/pgvector service,
-then runs the frontend lint/build checks and validates the backend Docker
-image build.
+GitHub Actions currently runs backend pytest, frontend lint and build, and a backend Docker image build. Image publishing and AWS deployment are not configured in the workflow.
 
-## API capabilities
+## Baseline evaluation
 
-Public and authenticated routes include:
+`evals/run_baseline.py` runs the cases in `evals/cases.jsonl` against an isolated PostgreSQL schema and writes `evals/baseline.md`.
 
-| Route | Purpose |
-|---|---|
-| `POST /register`, `POST /login`, `GET /me` | Patient account and bearer-token auth |
-| `GET /doctors`, `GET /slots` | Active doctors and available appointment slots |
-| `POST /appointments`, `GET /appointments` | Book a slot and list the current patient's appointments |
-| `GET /staff/appointments` | Staff-only appointment queue |
-| `PATCH /staff/appointments/{appointment_id}` | Staff-only status/flag updates |
-| `POST /conversations`, `GET /conversations` | Create and list the authenticated patient's conversations |
-| `GET /conversations/{conversation_id}` | Load a patient-owned conversation and message history |
-| `POST /conversations/{conversation_id}/messages` | Persist and stream a patient message |
-| `GET /staff/conversations/review` | Staff-only pending booking review queue |
-| `POST /staff/conversations/{conversation_id}/resume` | Staff decision and LangGraph review resume |
-| `POST /chat` | Legacy authenticated patient-support stream |
-| `GET /health`, `GET /health/ready` | Liveness and database readiness |
+```powershell
+$env:TEST_DATABASE_URL = "postgresql+psycopg://doctorly:doctorly@localhost:5432/doctorly"
+$env:GEMINI_API_KEY = "<test-only-key>"
+uv run python evals/run_baseline.py
+Remove-Item Env:GEMINI_API_KEY
+Remove-Item Env:TEST_DATABASE_URL
+```
 
-Public registration creates patient accounts only. Staff identities must be
-provisioned through a trusted administrative process. Database migrations are
-explicit; application startup does not automatically alter the schema. Apply
-the latest migration before starting the API: it adds durable conversations,
-booking request idempotency, and the PostgreSQL LangGraph checkpoint tables.
+The evaluation creates synthetic patients and slots and drops its temporary schema after the run. A provider key and database access are required. Missing setup or provider quota/rate-limit failures are reported as setup/model errors rather than application pass/fail evidence.
 
-Conversation messages are stored in PostgreSQL and scoped to the authenticated
-patient. The LangGraph checkpoint store is also PostgreSQL-backed. Chat SSE
-delivers completed assistant messages and status events; it does not claim
-incremental LLM token streaming. Appointment availability and creation are
-deterministic. A chat booking is not created until the patient selects an
-available slot and explicitly confirms; a request for staff review pauses the
-graph until a staff decision is recorded.
+The current eval report is not a reliable quality gate: the most recent checked report had provider/setup failures for most cases and only limited direct PASS results.
 
-## Configuration and security
+## Known limitations
 
-`.env.example` documents the supported local, LLM, tracing, email, and AWS
-deployment variables. Copy it to an ignored `.env` for local work. For AWS,
-store runtime secrets in AWS Secrets Manager or Systems Manager Parameter Store
-and grant access through IAM roles. Do not commit credentials, real patient
-data, or populated environment files. Review
-[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) before deploying.
+- Patient cancellation and rescheduling are not built.
+- Staff manual booking and calendar management are not built.
+- An audit-log viewer is not built.
+- Email retry, outbox, and dead-letter handling are not built.
+- A staff/dashboard view is not built.
+- Redis is provisioned but not used by application code.
+- The legacy staff-review database/routes still exist in source; they are not required for routine bookings and do not represent a patient-confirmation policy.
+

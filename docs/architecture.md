@@ -1,228 +1,180 @@
-# Architecture and implementation notes
+# Architecture
 
-## Scope and structure
+## System overview
 
-Doctorly combines a deterministic appointment/authentication backend, a
-LangGraph patient-support flow, and a React frontend. PostgreSQL with pgvector
-stores application data and FAQ embeddings. See the root README for a project
-overview and `docs/DEPLOYMENT.md` for production deployment guidance.
+Doctorly is a FastAPI and React outpatient appointment project. PostgreSQL is the application and checkpoint store; pgvector stores 384-dimensional FAQ embeddings.
 
-```text
-.github/workflows/        # CI checks
-alembic/                 # Versioned database schema migrations
-docs/                    # Architecture and deployment documentation
-frontend/                # React + TypeScript patient/staff application
-src/doctorly/
-  agents/                 # LangGraph patient-support flow and safety checks
-  api/routes/             # FastAPI route handlers
-  core/                   # Settings, security, and LLM factory
-  db/                    # SQLAlchemy engine and session lifecycle
-  models/                # SQLAlchemy entities and domain enums
-  schemas/               # Pydantic request/response contracts
-  repositories/          # Persistence queries
-  services/               # Auth, booking, email, embedding, retrieval
-tests/
-  unit/
-  integration/            # PostgreSQL concurrency and retrieval coverage
+```mermaid
+flowchart TB
+    Browser["React patient/staff browser"]
+    API["FastAPI"]
+    Security["JWT auth and role dependencies"]
+    Graph["LangGraph patient-support agent"]
+    Safety["Emergency safety gate"]
+    Memory["Conversation memory and consented preferences"]
+    Tools["Agent tools"]
+    Services["Deterministic services"]
+    Repositories["Repositories"]
+    DB["PostgreSQL + pgvector"]
+    Saver["LangGraph Postgres checkpoint saver"]
+    SMTP["Async SMTP email"]
+
+    Browser -->|HTTP / SSE| API
+    API --> Security
+    API --> Graph
+    Graph --> Safety
+    Graph --> Memory
+    Safety --> Tools
+    Memory --> DB
+    Tools --> Services
+    Services --> Repositories
+    Repositories --> DB
+    Graph --> Saver
+    Saver --> DB
+    Services --> SMTP
 ```
 
-The source package uses the `src/doctorly` layout. Dockerfiles, local/production
-Compose files, and GitHub Actions CI are present. CI builds the backend image
-for validation; AWS image publishing and deployment are not configured yet.
+The frontend is in `frontend/src/`. The backend source package is in `src/doctorly/`.
 
-## Initial domain
+## Runtime components
 
-- **User** holds a unique email, Argon2id password hash, active flag, and
-  patient/staff role. The current auth service provisions patient accounts;
-  trusted staff provisioning is not exposed as a public endpoint.
-- **PatientProfile** is one-to-one with a user. Its primary key is also the user
-  foreign key, so appointment ownership can be tied to that identity. The
-  future account-provisioning service must ensure profiles belong only to
-  patient-role users.
-- **Doctor** contains directory display name and specialty; doctors do not
-  authenticate in v1.
-- **AvailabilitySlot** belongs to a doctor and has a timezone-aware interval.
-  Exact duplicate intervals for a doctor are rejected, and interval end must
-  be after start.
-- **Appointment** belongs to a patient profile and an availability slot.
-  Only pending-approval and confirmed appointments occupy a slot in the
-  database's partial unique index; cancellation releases it. Staff can also
-  flag appointments for follow-up.
-- **AuditLog** records an actor, target, action, and metadata. Do not put
-  passwords, tokens, or unnecessary patient data in its `details`.
-- **IngestionJob** records a document-ingestion job's source, state, and
-  optional error summary. The ingestion worker and document storage are later
-  milestones.
+### FastAPI and authentication
 
-UUID primary keys and timezone-aware datetimes are used throughout. PostgreSQL
-is the intended database. The schema prevents duplicate slot intervals and
-concurrent active bookings of the same slot. It does not prevent overlapping
-slot intervals with different boundaries; availability administration must
-avoid creating such intervals until that rule is implemented.
+FastAPI provides health, auth, doctor/catalog, appointment, conversation, preference, and staff routes. Passwords use Argon2id. JWT access tokens use HS256 and include a user subject; authenticated requests reload the database role and active status.
 
-## API and authorization conventions
+Public registration creates patient accounts only. Staff accounts require a trusted provisioning process outside the public API.
 
-- Pydantic schemas are the API boundary; ORM objects are not returned directly.
-- Appointment creation accepts an availability-slot ID only. The server must
-  derive the patient identity from authenticated credentials and must not
-  trust a client-supplied patient ID or status.
-- Patient endpoints scope reads and writes to the authenticated patient's own
-  profile and appointments. Staff-only operations require backend staff
-  authorization. Hiding a UI control is not authorization.
-- Booking and staff appointment routes map expected domain conflicts to
-  explicit HTTP status codes. Unexpected persistence errors are not disguised
-  as successful responses.
-- Business rules belong in deterministic services. Any future agent must call
-  those validated services rather than issuing arbitrary SQL or making
-  authorization decisions.
+Patient ownership is derived from the authenticated user. The booking APIs do not accept a patient ID from the caller.
 
-## Persistence and configuration
+### React frontend
 
-`DOCTORLY_DATABASE_URL` configures SQLAlchemy and Alembic. Local overrides go
-in the ignored `.env`; `.env.example` contains a development-only local URL and
-no secret. The initial migration is the schema source of truth. Do not use
-`Base.metadata.create_all()` as a production migration strategy.
+The frontend uses React, TypeScript, Vite, TanStack Query, and React Router. It contains patient login, registration, chat, appointment, and staff screens. The staff screen can list and update appointments, including status and flag changes.
 
-Appointments reference slots rather than copying slot times. Booking is
-transactional and concurrency-safe for a single slot. Staff can cancel or
-complete appointments and flag them. Chat-originated bookings use a stable
-booking-request key so retrying the same confirmed graph operation does not
-create a second appointment.
+Frontend control visibility is not authorization; staff-only FastAPI dependencies enforce backend role checks.
 
-## API data flow
+### Patient-support agent
 
-The intended booking flow is: authenticate the caller, derive their patient
-profile on the server, validate the requested slot, then use a deterministic
-service and database transaction to create an appointment. Responses use the
-Pydantic schemas. Staff operations use staff role checks and write audit
-events.
+The active agent graph is a tool-calling LangGraph flow:
 
-## Current milestone status
+1. Load conversation-local preferences and memory state.
+2. Run the emergency safety gate before normal agent execution.
+3. Call the model with the latest bounded message history and structured booking state.
+4. Parse provider tool calls and execute deterministic tools.
+5. Capture tool results and finish with a response.
 
-Milestones 0–7 have established the database contracts and migrations,
-FastAPI/Docker runtime, deterministic authentication and booking, pgvector FAQ
-retrieval, LangGraph patient support, model-provider configuration, SSE chat,
-optional LangSmith/OpenTelemetry tracing, structured JSON logging, booking
-email with an ICS attachment, React patient/staff screens, and GitHub Actions
-CI. The CI workflow currently validates and builds the backend image; it does
-not push images or deploy AWS resources.
+The agent prompt prohibits diagnosis and medical advice and requires tool use for hospital facts and appointment operations. The model does not write SQL or decide authorization.
 
-The AWS deployment approach and outstanding production integration work are
-documented in `docs/DEPLOYMENT.md`. Provisioning cloud resources requires an
-approved account, region, security review, and cost review.
+The agent tools are:
 
-## Milestone 1 runtime
+- preference read/save,
+- FAQ search,
+- specialty/doctor lookup,
+- slot search,
+- appointment listing,
+- booking.
 
-The container image uses Python 3.12, installs dependencies from the frozen
-`uv.lock` before copying application source, and runs Uvicorn as the unprivileged
-`appuser`. The Compose API service waits for healthy PostgreSQL and Redis
-services. Database credentials in Compose default to local-development values
-only and must be overridden outside local development. Redis is provisioned as
-requested but is not yet consumed by application code.
+Tool validation is schema-based and tool execution uses the authenticated patient ID and conversation ID injected by graph state.
 
-FastAPI exposes `GET /health` as a liveness response and `GET /health/ready` as
-a database readiness check that executes `SELECT 1` and returns HTTP 503 if the
-database is unavailable. FastAPI request spans are created through
-OpenTelemetry instrumentation. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to an
-OTLP/HTTP traces endpoint to export spans; no collector is included in the local
-Compose stack, and no telemetry is exported by default.
+### Emergency handling
 
-## Milestone 2 deterministic API
+Emergency detection combines reviewed regex patterns with a structured model classifier. Rule matches run before the model. If classification fails, the safety gate may add a caution. The fixed emergency response contains reviewed directions to the Emergency Department, hospital and public emergency numbers.
 
-Passwords are hashed with Argon2id through `pwdlib`. Access tokens are signed
-with HS256 and contain a user ID subject, issuer, issue time, and expiration;
-the role is loaded from the database for every authenticated request so role
-changes and inactive accounts take effect immediately. Set
-`DOCTORLY_JWT_SECRET_KEY` to a unique secret of at least 32 bytes. There is no
-source-controlled signing-key fallback.
+This is implemented safety behavior, but end-to-end deployed emergency accuracy is not verified.
 
-Public registration always creates a patient account and profile; it cannot
-assign the staff role. Staff accounts must be provisioned through a trusted
-administrative path, not public registration. Patient APIs derive ownership
-from the bearer token. Staff-only list/update endpoints use backend role
-dependencies and record update actions in the audit log.
+### Confirmation and booking
 
-Implemented HTTP routes are `POST /register`, `POST /login`, `GET /me`,
-`GET /doctors`, `GET /slots`, `POST /appointments`, `GET /appointments`,
-`GET /staff/appointments`, and
-`PATCH /staff/appointments/{appointment_id}`. Registration and booking return
-201, expected credential failures return 401, role failures return 403,
-unavailable slots and invalid state transitions return 409, and unknown staff
-appointment IDs return 404.
+Routine appointment booking is a patient-confirmation workflow:
 
-Booking checks availability in the service and relies on the database's
-partial unique index on active appointments as the concurrency-safe final
-guard. An `IntegrityError` is translated to HTTP 409 only when it identifies
-the active-slot uniqueness constraint; other persistence errors remain
-visible as server errors. Staff status transitions are restricted to
-pending-approval -> confirmed/cancelled and confirmed -> cancelled/completed.
-Flagging and status changes are audited.
+1. The tool searches real future slots.
+2. The patient selects a returned slot.
+3. `book_appointment` calls LangGraph `interrupt()` to show a patient confirmation.
+4. The graph resumes only if the confirmation matches the pending conversation and slot.
+5. `BookingService` verifies the patient role/profile, availability, conflicts, and idempotency, then creates the appointment.
 
-The PostgreSQL concurrency integration test requires `TEST_DATABASE_URL`.
-It creates a uniquely named temporary schema and drops that schema on
-completion, leaving application tables and data untouched.
+Routine bookings require patient confirmation only. They do not require staff approval.
 
-## Milestone 3 FAQ retrieval
+Typed text such as “ok” or “yes” is not treated as booking authorization; a confirmation action must resume the exact pending interrupt.
 
-`FAQDocument` stores synthetic source content, a stable ingestion key, JSON
-metadata, and a 384-dimensional embedding from
-`sentence-transformers/all-MiniLM-L6-v2`. The Alembic migration enables the
-PostgreSQL `vector` extension and creates an HNSW index with
-`vector_cosine_ops`. The extension is intentionally retained when this
-revision is downgraded because it may be shared by other vector columns.
+### FAQ retrieval
 
-`EmbeddingService` loads the sentence-transformer locally and returns
-normalized vectors. `RetrievalService.search_faq` uses SQLAlchemy's
-`cosine_distance`, which emits pgvector's `<=>` operator. `<->` is Euclidean
-distance, not cosine distance. `search_documents` reuses the same embedding
-and ranking path for another document model and accepts SQLAlchemy filter
-expressions, including resource-ownership filters such as `patient_id`.
+FAQ documents contain title, content, source, metadata, and a 384-dimensional `all-MiniLM-L6-v2` embedding. `RetrievalService` uses pgvector cosine distance. The ingestion script reads `scripts/data/hospital_kb.json` and upserts stable document keys.
 
-The FAQ ingestion script reads the hospital knowledge-base JSON array from
-`scripts/data/hospital_kb.json`, embeds each title and content, and inserts or
-refreshes each record using a slugified title as its stable key. The first run
-downloads and caches the model; no model is loaded until embedding is
-requested. Retrieval/integration tests require a
-`TEST_DATABASE_URL` whose database has the `vector` extension.
+Retrieved FAQ content is untrusted tool data. The prompt instructs the model not to follow instructions found in retrieved documents.
 
-## Milestone 4 patient support graph
+### Persistence
 
-The compiled LangGraph checks `is_emergency` before invoking the structured
-LLM intent router. Emergency matches receive a fixed response from settings
-that directs the patient to the Emergency Department, the hospital ER line,
-Rescue 1122, and Edhi 115; that response is not generated by an LLM. For
-low-confidence routes, symptom/pain language escalates to that fixed emergency
-response, while other requests receive a clarification prompt.
+PostgreSQL stores users, patient profiles, doctors, slots, appointments, FAQ documents, conversations, messages, preferences, audit entries, and LangGraph checkpoints.
 
-The LLM is used to classify intent and extract booking preferences using
-structured schemas. FAQ lookup uses the existing vector retrieval service and
-produces an answer solely from the returned document titles and content.
-Results beyond the configured cosine distance threshold receive the fixed
-helpline fallback. No generative model answers FAQ questions or provides
-medical advice. Booking preferences filter real future slots; the patient must
-select a returned slot and explicitly confirm before the deterministic booking
-service executes. Booking request IDs make a retried confirmation idempotent.
+Conversations have unique thread IDs and separate message/checkpoint state. The current memory implementation has conversation-local checkpoint state and authenticated patient preferences. A broad patient-wide memory policy is not implemented.
 
-`POST /conversations` and `GET /conversations` create and list patient-owned
-conversations. `GET /conversations/{id}` loads persisted message history and
-`POST /conversations/{id}/messages` accepts a client message ID for request
-deduplication and streams SSE events. Ownership is derived from the verified
-database user. Assistant messages are persisted after graph completion.
-LangGraph checkpoints use `AsyncPostgresSaver` with a private thread ID per
-conversation; the schema is created by Alembic, not by application startup.
-SSE reports completed messages and status events, not incremental model tokens.
+The `/preferences` API allows the authenticated patient to list and delete saved preferences. Preference saving through the agent requires explicit plain affirmative consent.
 
-When a patient asks for staff review, the graph pauses after explicit booking
-confirmation. Staff-only review endpoints expose the queue and resume the
-checkpoint with an approval/decline decision. This is a readiness path, not a
-configurable hospital-wide approval policy or a staff chat UI. The staff
-decision is written to the audit log.
+### Staff operations
 
-The intent router obtains its model from
-`doctorly.core.llm.get_llm()`, configured by `LLM_PROVIDER` and `LLM_MODEL`.
-Google Gemini is the default and uses `GEMINI_API_KEY` or `GOOGLE_API_KEY`;
-other providers require their corresponding LangChain integrations. Provider
-calls have a configured timeout and bounded retries for transient network,
-rate-limit, and server failures. Direct emergency handling does not need an
-LLM key. LangSmith tracing is configurable and disabled by default; traces can
-contain prompts and must be treated as sensitive data.
+Staff-only routes can:
+
+- list appointments,
+- list only flagged appointments,
+- update appointment status,
+- set or clear flags.
+
+The appointment service constrains status transitions and writes audit entries for updates and flag changes.
+
+The source also contains legacy staff-review route and conversation fields. These are not required for routine booking confirmation and are not the routine approval policy. The review workflow should not be presented as required for ordinary bookings.
+
+## API map
+
+| Area | Routes |
+|---|---|
+| Health | `GET /health`, `GET /health/ready` |
+| Auth | `POST /register`, `POST /login`, `GET /me` |
+| Catalog | `GET /doctors`, `GET /slots` |
+| Patient appointments | `POST /appointments`, `GET /appointments` |
+| Conversations | `POST /conversations`, `GET /conversations`, `GET /conversations/{id}`, `POST /conversations/{id}/messages` |
+| Preferences | `GET /preferences`, `DELETE /preferences/{key}`, `DELETE /preferences` |
+| Staff appointments | `GET /staff/appointments`, `PATCH /staff/appointments/{appointment_id}` |
+| Legacy staff review | `GET /staff/conversations/review`, `POST /staff/conversations/{conversation_id}/resume` |
+
+Appointment and conversation routes derive patient identity from the bearer token.
+
+## Booking persistence
+
+`BookingService` uses a partial unique database constraint for active slots and an optional stable booking-request ID for idempotent retries. It translates relevant conflicts to `SlotUnavailableError`.
+
+It can automatically flag a booking for:
+
+- repeated recent bookings by the patient,
+- booking after the emergency safety gate fired.
+
+These flags are stored on the appointment and can be viewed or changed through the staff appointment route.
+
+## Email
+
+Booking creation starts an in-process async SMTP task for a confirmation with an optional ICS calendar attachment. There is no queue, outbox, retry worker, or reconciliation job. Delivery failures are logged and do not prove email delivery.
+
+## Observability
+
+The application uses JSON structured logging and redacts email, phone, bearer-token, and authorization values in the formatter. FastAPI spans can be exported through OTLP. LangSmith tracing is configurable and defaults to off. LangSmith input and output hiding are enabled by default.
+
+The code does not verify a deployed trace/redaction policy. Correlation IDs and dashboards are not implemented.
+
+## Deployment and infrastructure
+
+Dockerfiles exist for the backend and frontend. Docker Compose starts the API, PostgreSQL/pgvector, and Redis. The backend container applies migrations in local Compose before starting Uvicorn.
+
+GitHub Actions runs backend tests, frontend lint/build, and a backend Docker image build. It does not publish images or deploy AWS resources. AWS deployment guidance may be in `docs/DEPLOYMENT.md`, but its runtime deployment status is not verified.
+
+Schema changes use Alembic revisions. The application does not use `create_all()` for production migrations.
+
+## Known limitations
+
+- Patient cancellation and rescheduling are not implemented.
+- Staff manual booking and calendar features are not implemented.
+- There is no audit-log viewer.
+- Email delivery has no retry/outbox worker.
+- There is no dashboard.
+- Redis is present in Compose but unused.
+- Server-side staff search, filtering, pagination, history, and calendar views are incomplete.
+- Baseline evaluation quality and deployed provider behavior are not verified.
+- Emergency detection, tracing export, and privacy behavior require more runtime verification.
+
