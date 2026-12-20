@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
@@ -21,6 +23,14 @@ from doctorly.api.routes.staff import router as staff_router
 from doctorly.api.routes.preferences import router as preferences_router
 from doctorly.core.config import configure_langsmith, configure_logging, get_settings
 from doctorly.agents.graph import build_patient_support_graph
+from doctorly.services.embeddings import get_embedding_service
+
+
+def _warm_embedding_model() -> None:
+    try:
+        get_embedding_service()
+    except Exception:  # noqa: BLE001 - startup must not fail on this
+        logging.getLogger(__name__).exception("Embedding model warm-up failed")
 
 
 def create_app() -> FastAPI:
@@ -47,6 +57,10 @@ def create_app() -> FastAPI:
             )
         else:
             raise RuntimeError("LangGraph checkpointing requires PostgreSQL")
+        # Load the embedding model in the background so the first knowledge
+        # question does not wait for it; a failure here is only logged (the
+        # search tool loads it again on demand).
+        warmup = asyncio.create_task(asyncio.to_thread(_warm_embedding_model))
         async with AsyncPostgresSaver.from_conn_string(checkpoint_url) as checkpointer:
             await checkpointer.aget_tuple(
                 {"configurable": {"thread_id": "__doctorly_schema_check__"}}
@@ -55,6 +69,7 @@ def create_app() -> FastAPI:
                 checkpointer=checkpointer
             )
             yield
+        warmup.cancel()
 
     app = FastAPI(title="Doctorly API", lifespan=lifespan)
     cors_origins = [

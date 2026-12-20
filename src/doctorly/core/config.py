@@ -127,6 +127,10 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GROQ_API_KEY", "DOCTORLY_GROQ_API_KEY"),
     )
     faq_max_cosine_distance: float = Field(default=0.55, gt=0, le=2)
+    # Extra distance allowed when keyword search also matched the chunk: exact
+    # terms (HbA1c, OGTT) can rank low on meaning alone. Measured on the
+    # Beacon knowledge base: relevant hits up to ~0.75, off-topic >= ~0.85.
+    faq_keyword_distance_margin: float = Field(default=0.25, ge=0, le=1)
     otel_exporter_otlp_endpoint: str | None = Field(
         default=None,
         validation_alias=AliasChoices(
@@ -233,9 +237,9 @@ def configure_langsmith() -> None:
     os.environ["LANGSMITH_HIDE_OUTPUTS"] = (
         "true" if settings.langsmith_hide_outputs else "false"
     )
-    os.environ["LANGCHAIN_TRACING_V2"] = (
-        "true" if settings.langsmith_tracing else "false"
-    )
+    tracing = "true" if settings.langsmith_tracing else "false"
+    os.environ["LANGSMITH_TRACING"] = tracing
+    os.environ["LANGCHAIN_TRACING_V2"] = tracing
 
 
 @lru_cache

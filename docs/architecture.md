@@ -2,7 +2,7 @@
 
 ## System overview
 
-Doctorly is a FastAPI and React outpatient appointment project. PostgreSQL is the application and checkpoint store; pgvector stores 384-dimensional FAQ embeddings.
+Doctorly is a FastAPI and React outpatient appointment project. PostgreSQL is the application and checkpoint store; pgvector stores 384-dimensional knowledge-chunk embeddings.
 
 ```mermaid
 flowchart TB
@@ -97,13 +97,13 @@ Typed text such as “ok” or “yes” is not treated as booking authorization
 
 ### FAQ retrieval
 
-FAQ documents contain title, content, source, metadata, and a 384-dimensional `all-MiniLM-L6-v2` embedding. `RetrievalService` uses pgvector cosine distance. The ingestion script reads `scripts/data/hospital_kb.json` and upserts stable document keys.
+Knowledge documents in `data/knowledge/` are split by `##` section into chunks of at most 240 word-piece tokens, each prefixed with a context header and embedded with `all-MiniLM-L6-v2`. `RetrievalService` runs a pgvector cosine search and a Postgres full-text search, merges them with Reciprocal Rank Fusion, excludes superseded documents, and can filter by branch. Prices, doctors and slots are not in the knowledge base: the agent reads them from tables through tools. `python -m doctorly.ingest` loads both; see `docs/data-and-retrieval-strategy.md`.
 
 Retrieved FAQ content is untrusted tool data. The prompt instructs the model not to follow instructions found in retrieved documents.
 
 ### Persistence
 
-PostgreSQL stores users, patient profiles, doctors, slots, appointments, FAQ documents, conversations, messages, preferences, audit entries, and LangGraph checkpoints.
+PostgreSQL stores users, patient profiles, doctors, slots, appointments, branches, departments, lab and radiology catalogs, knowledge chunks, conversations, messages, preferences, audit entries, and LangGraph checkpoints.
 
 Conversations have unique thread IDs and separate message/checkpoint state. The current memory implementation has conversation-local checkpoint state and authenticated patient preferences. A broad patient-wide memory policy is not implemented.
 

@@ -12,3 +12,11 @@ class SlotUnavailableError(ValueError):
 
 class InvalidAppointmentTransitionError(ValueError):
     """The requested appointment status transition is not allowed."""
+
+
+class AppointmentNotFoundError(LookupError):
+    """The appointment does not exist or does not belong to the patient."""
+
+
+class AppointmentNotChangeableError(ValueError):
+    """The appointment is cancelled, completed, or already in the past."""

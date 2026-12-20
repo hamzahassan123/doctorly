@@ -1,0 +1,64 @@
+code,name,category,sample_type,fasting_required,fasting_hours,turnaround,price_pkr,home_collection,branches,aliases
+LAB-CBC,Complete Blood Count (CBC),Hematology,Blood (EDTA),no,0,Same day (4 hours),1100,yes,isb-g10|isb-e11|rwp-saddar,CBC|blood count|full blood count|FBC|khoon ka test
+LAB-ESR,Erythrocyte Sedimentation Rate (ESR),Hematology,Blood (citrate),no,0,Same day (4 hours),500,yes,isb-g10|isb-e11|rwp-saddar,ESR|sed rate
+LAB-PTINR,Prothrombin Time with INR (PT/INR),Hematology,Blood (citrate),no,0,Same day (4 hours),1200,yes,isb-g10|isb-e11|rwp-saddar,PT|INR|clotting test|warfarin test
+LAB-APTT,Activated Partial Thromboplastin Time (APTT),Hematology,Blood (citrate),no,0,Same day (4 hours),1300,yes,isb-g10|isb-e11|rwp-saddar,APTT|PTT
+LAB-BGRP,Blood Group and Rh Factor,Hematology,Blood (EDTA),no,0,Same day (2 hours),600,yes,isb-g10|isb-e11|rwp-saddar,blood group|blood type|Rh factor
+LAB-RETIC,Reticulocyte Count,Hematology,Blood (EDTA),no,0,Same day (6 hours),900,yes,isb-g10|isb-e11|rwp-saddar,retic count
+LAB-PERI,Peripheral Blood Smear,Hematology,Blood (EDTA),no,0,Next day,1200,yes,isb-g10|isb-e11|rwp-saddar,blood film|smear
+LAB-FBS,Fasting Blood Sugar (FBS),Diabetes,Blood (fluoride),yes,8,Same day (2 hours),400,yes,isb-g10|isb-e11|rwp-saddar,fasting sugar|fasting glucose|FBS|sugar test
+LAB-RBS,Random Blood Sugar (RBS),Diabetes,Blood (fluoride),no,0,Same day (2 hours),350,yes,isb-g10|isb-e11|rwp-saddar,random sugar|RBS|glucose
+LAB-HBA1C,Glycated Hemoglobin (HbA1c),Diabetes,Blood (EDTA),no,0,Same day (6 hours),2000,yes,isb-g10|isb-e11|rwp-saddar,HbA1c|A1c|3 month sugar|teen mahine ki sugar
+LAB-OGTT,Oral Glucose Tolerance Test (OGTT 75 g),Diabetes,Blood (fluoride) x3,yes,10,Same day,1500,no,isb-g10|isb-e11|rwp-saddar,OGTT|glucose tolerance|pregnancy sugar test
+LAB-INSF,Fasting Insulin,Diabetes,Blood (serum),yes,8,2 working days,3000,yes,isb-g10|isb-e11|rwp-saddar,insulin level
+LAB-LIPID,Lipid Profile,Cardiac,Blood (serum),yes,10,Same day (6 hours),2500,yes,isb-g10|isb-e11|rwp-saddar,cholesterol test|lipid panel|triglycerides|LDL|HDL
+LAB-TROP,Troponin I (High Sensitivity),Cardiac,Blood (serum),no,0,1 hour (emergency),3500,no,isb-g10|rwp-saddar,troponin|heart attack test|cardiac enzyme
+LAB-CKMB,CK-MB,Cardiac,Blood (serum),no,0,Same day (4 hours),2200,no,isb-g10|rwp-saddar,CKMB|cardiac enzyme
+LAB-BNP,NT-proBNP,Cardiac,Blood (serum),no,0,Next day,5500,yes,isb-g10|isb-e11|rwp-saddar,BNP|heart failure test
+LAB-LFT,Liver Function Tests (LFT),Liver,Blood (serum),no,0,Same day (6 hours),2200,yes,isb-g10|isb-e11|rwp-saddar,LFT|liver test|SGPT|ALT|bilirubin|jigar ka test
+LAB-ALT,ALT (SGPT),Liver,Blood (serum),no,0,Same day (4 hours),700,yes,isb-g10|isb-e11|rwp-saddar,SGPT|ALT
+LAB-HBSAG,Hepatitis B Surface Antigen (HBsAg),Infectious Disease,Blood (serum),no,0,Same day (6 hours),1200,yes,isb-g10|isb-e11|rwp-saddar,hepatitis B|HBsAg|hep B test
+LAB-HCVAB,Anti-HCV Antibody,Infectious Disease,Blood (serum),no,0,Same day (6 hours),1300,yes,isb-g10|isb-e11|rwp-saddar,hepatitis C|HCV|hep C test
+LAB-HCVPCR,HCV RNA PCR (Quantitative),Infectious Disease,Blood (EDTA),no,0,5 working days,9500,yes,isb-g10|isb-e11|rwp-saddar,HCV PCR|hepatitis C viral load
+LAB-HBVPCR,HBV DNA PCR (Quantitative),Infectious Disease,Blood (EDTA),no,0,5 working days,11000,yes,isb-g10|isb-e11|rwp-saddar,HBV PCR|hepatitis B viral load
+LAB-HIV,HIV 1 and 2 Antibody/Antigen,Infectious Disease,Blood (serum),no,0,Next day,1500,yes,isb-g10|isb-e11|rwp-saddar,HIV test
+LAB-RFT,Renal Function Tests (Urea and Creatinine),Kidney,Blood (serum),no,0,Same day (4 hours),1500,yes,isb-g10|isb-e11|rwp-saddar,RFT|kidney test|KFT|urea|creatinine|gurdon ka test
+LAB-CREAT,Serum Creatinine,Kidney,Blood (serum),no,0,Same day (4 hours),600,yes,isb-g10|isb-e11|rwp-saddar,creatinine
+LAB-ELEC,Serum Electrolytes (Na K Cl),Kidney,Blood (serum),no,0,Same day (4 hours),1400,yes,isb-g10|isb-e11|rwp-saddar,electrolytes|sodium|potassium
+LAB-URIC,Serum Uric Acid,Kidney,Blood (serum),no,0,Same day (4 hours),700,yes,isb-g10|isb-e11|rwp-saddar,uric acid|gout test
+LAB-UACR,Urine Albumin to Creatinine Ratio,Kidney,Urine (spot),no,0,Next day,1800,yes,isb-g10|isb-e11|rwp-saddar,microalbumin|UACR
+LAB-URINE,Urine Complete Examination (Urine R/E),Urine,Urine (midstream),no,0,Same day (3 hours),600,yes,isb-g10|isb-e11|rwp-saddar,urine test|urine RE|urine DR|peshab ka test
+LAB-UCS,Urine Culture and Sensitivity,Microbiology,Urine (sterile midstream),no,0,48 to 72 hours,2000,yes,isb-g10|isb-e11|rwp-saddar,urine culture|UTI test
+LAB-BCS,Blood Culture and Sensitivity,Microbiology,Blood (culture bottles),no,0,3 to 5 days,3500,no,isb-g10|rwp-saddar,blood culture
+LAB-STOOL,Stool Routine Examination,Stool,Stool,no,0,Same day,600,yes,isb-g10|isb-e11|rwp-saddar,stool test|stool RE
+LAB-HPYAG,H. pylori Stool Antigen,Stool,Stool,no,0,Next day,2500,yes,isb-g10|isb-e11|rwp-saddar,H pylori|ulcer test
+LAB-TSH,Thyroid Stimulating Hormone (TSH),Thyroid,Blood (serum),no,0,Same day (6 hours),1500,yes,isb-g10|isb-e11|rwp-saddar,TSH|thyroid test
+LAB-TFT,Thyroid Profile (TSH FT3 FT4),Thyroid,Blood (serum),no,0,Same day (6 hours),3200,yes,isb-g10|isb-e11|rwp-saddar,thyroid profile|TFT|T3 T4 TSH
+LAB-VITD,Vitamin D (25-OH),Vitamins,Blood (serum),no,0,Next day,3800,yes,isb-g10|isb-e11|rwp-saddar,vitamin D|vit D
+LAB-B12,Vitamin B12,Vitamins,Blood (serum),no,0,Next day,2800,yes,isb-g10|isb-e11|rwp-saddar,B12|vitamin B12
+LAB-FERR,Serum Ferritin,Vitamins,Blood (serum),no,0,Next day,2200,yes,isb-g10|isb-e11|rwp-saddar,ferritin|iron stores
+LAB-IRON,Iron Profile (Iron TIBC Transferrin Saturation),Vitamins,Blood (serum),yes,8,Next day,2800,yes,isb-g10|isb-e11|rwp-saddar,iron studies|TIBC
+LAB-CALC,Serum Calcium,Bone,Blood (serum),no,0,Same day (4 hours),700,yes,isb-g10|isb-e11|rwp-saddar,calcium
+LAB-CRP,C-Reactive Protein (CRP),Inflammation,Blood (serum),no,0,Same day (4 hours),1300,yes,isb-g10|isb-e11|rwp-saddar,CRP
+LAB-RAF,Rheumatoid Factor (RA Factor),Inflammation,Blood (serum),no,0,Next day,1400,yes,isb-g10|isb-e11|rwp-saddar,RA factor|rheumatoid test
+LAB-ANA,Antinuclear Antibody (ANA),Inflammation,Blood (serum),no,0,3 working days,3500,yes,isb-g10|isb-e11|rwp-saddar,ANA|lupus test
+LAB-BHCG,Beta hCG (Quantitative),Hormones,Blood (serum),no,0,Same day (4 hours),2200,yes,isb-g10|isb-e11|rwp-saddar,pregnancy blood test|beta HCG
+LAB-UPT,Urine Pregnancy Test,Hormones,Urine (first morning),no,0,30 minutes,400,no,isb-g10|isb-e11|rwp-saddar,pregnancy test|UPT
+LAB-PRL,Prolactin,Hormones,Blood (serum),no,0,Next day,2500,yes,isb-g10|isb-e11|rwp-saddar,prolactin
+LAB-FSHLH,FSH and LH,Hormones,Blood (serum),no,0,Next day,3800,yes,isb-g10|isb-e11|rwp-saddar,FSH|LH|fertility hormones
+LAB-AMH,Anti-Mullerian Hormone (AMH),Hormones,Blood (serum),no,0,3 working days,6500,yes,isb-g10|isb-e11|rwp-saddar,AMH|egg reserve test
+LAB-TESTO,Testosterone (Total),Hormones,Blood (serum),no,0,Next day,3000,yes,isb-g10|isb-e11|rwp-saddar,testosterone
+LAB-CORT,Cortisol (Morning),Hormones,Blood (serum),no,0,Next day,3200,no,isb-g10|isb-e11|rwp-saddar,cortisol
+LAB-PSA,Prostate Specific Antigen (PSA Total),Tumour Markers,Blood (serum),no,0,Next day,2800,yes,isb-g10|isb-e11|rwp-saddar,PSA|prostate test
+LAB-CEA,Carcinoembryonic Antigen (CEA),Tumour Markers,Blood (serum),no,0,2 working days,3200,yes,isb-g10|isb-e11|rwp-saddar,CEA
+LAB-CA125,CA-125,Tumour Markers,Blood (serum),no,0,2 working days,3800,yes,isb-g10|isb-e11|rwp-saddar,CA125|ovarian marker
+LAB-DENGNS1,Dengue NS1 Antigen,Infectious Disease,Blood (serum),no,0,Same day (4 hours),2500,yes,isb-g10|isb-e11|rwp-saddar,dengue test|NS1
+LAB-DENGAB,Dengue IgG and IgM Antibodies,Infectious Disease,Blood (serum),no,0,Same day (6 hours),2800,yes,isb-g10|isb-e11|rwp-saddar,dengue antibodies
+LAB-TYPH,Typhidot (Typhoid IgM),Infectious Disease,Blood (serum),no,0,Same day (4 hours),1500,yes,isb-g10|isb-e11|rwp-saddar,typhoid test|typhidot
+LAB-MP,Malaria Parasite (ICT and Smear),Infectious Disease,Blood (EDTA),no,0,Same day (3 hours),1000,yes,isb-g10|isb-e11|rwp-saddar,malaria test|MP
+LAB-COVPCR,SARS-CoV-2 RT-PCR,Infectious Disease,Nasopharyngeal swab,no,0,24 hours,4500,yes,isb-g10|isb-e11|rwp-saddar,COVID PCR|corona test
+LAB-SEMEN,Semen Analysis,Fertility,Semen,no,0,Same day,2000,no,isb-g10,semen test|sperm count
+LAB-PAP,Pap Smear (Liquid-Based Cytology),Histopathology,Cervical sample,no,0,5 working days,4500,no,isb-g10|isb-e11|rwp-saddar,Pap test|cervical screening
+LAB-BIOP,Histopathology (Small Biopsy),Histopathology,Tissue,no,0,5 to 7 working days,6000,no,isb-g10|rwp-saddar,biopsy report|histopathology
+LAB-PKG-BASIC,Basic Health Check Package (CBC FBS Lipid LFT RFT Urine),Packages,Blood and urine,yes,10,Same day,6500,yes,isb-g10|isb-e11|rwp-saddar,basic checkup|health package|full body test
+LAB-PKG-DIAB,Diabetes Care Package (FBS HbA1c Lipid RFT UACR),Packages,Blood and urine,yes,10,Next day,7000,yes,isb-g10|isb-e11|rwp-saddar,diabetes package|sugar package

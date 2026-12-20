@@ -5,8 +5,10 @@ import {
   MessageCircle,
   Plus,
   ShieldCheck,
+  Trash2,
   UserRound,
 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -15,7 +17,39 @@ import {
   type ChatResult,
   type Conversation,
   type ConversationMessage,
+  type PendingAction,
 } from "../lib/api";
+
+// Button labels and the follow-up text for each kind of confirmation.
+const CONFIRMATION_COPY: Record<
+  PendingAction,
+  { confirm: string; decline: string; declineMessage: string; confirmedMessage: string }
+> = {
+  book: {
+    confirm: "Confirm booking",
+    decline: "Cancel request",
+    declineMessage: "cancel booking",
+    confirmedMessage: "Confirmed appointment for the selected time.",
+  },
+  cancel: {
+    confirm: "Confirm cancellation",
+    decline: "Keep appointment",
+    declineMessage: "never mind",
+    confirmedMessage: "Confirmed cancelling the appointment.",
+  },
+  reschedule: {
+    confirm: "Confirm new time",
+    decline: "Keep current time",
+    declineMessage: "never mind",
+    confirmedMessage: "Confirmed moving the appointment to the new time.",
+  },
+};
+
+function pendingAction(value: unknown): PendingAction | undefined {
+  return value === "book" || value === "cancel" || value === "reschedule"
+    ? value
+    : undefined;
+}
 
 interface ChatMessage {
   id: string;
@@ -62,6 +96,13 @@ function resultFromMetadata(
       typeof metadata.pending_slot_id === "string"
         ? metadata.pending_slot_id
         : undefined,
+    pending_action: pendingAction(metadata.pending_action),
+    appointment_action:
+      metadata.appointment_action === "booked" ||
+      metadata.appointment_action === "cancelled" ||
+      metadata.appointment_action === "rescheduled"
+        ? metadata.appointment_action
+        : undefined,
     status: typeof metadata.status === "string" ? metadata.status : undefined,
   };
 }
@@ -88,6 +129,15 @@ function mapStoredMessage(message: ConversationMessage): ChatMessage {
 
 export default function ChatPage() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
+
+  // Keep the Appointments tab in step after the agent books, cancels or
+  // reschedules, so it never shows a stale list.
+  function refreshAppointments(result: ChatResult) {
+    if (!result.appointment_action) return;
+    void queryClient.invalidateQueries({ queryKey: ["appointments"] });
+    void queryClient.invalidateQueries({ queryKey: ["slots"] });
+  }
   const storageKey = `doctorly_current_conversation_id:${user?.id ?? "unknown"}`;
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationId, setConversationId] = useState("");
@@ -143,6 +193,18 @@ export default function ChatPage() {
     };
   }, [storageKey]);
 
+  // Show the latest exchange, not the first message: jump to the bottom once a
+  // conversation has loaded (on refresh or when one is opened) and whenever a
+  // message is added.
+  useEffect(() => {
+    if (loadingHistory) return;
+    const transcript = scrollRef.current;
+    if (!transcript) return;
+    requestAnimationFrame(() =>
+      transcript.scrollTo({ top: transcript.scrollHeight }),
+    );
+  }, [loadingHistory, conversationId, messages.length]);
+
   async function openConversation(id: string) {
     if (sending || loadingHistory) return;
     setError("");
@@ -158,6 +220,35 @@ export default function ChatPage() {
       );
     } finally {
       setLoadingHistory(false);
+    }
+  }
+
+  async function deleteConversation(conversation: Conversation) {
+    if (sending || loadingHistory) return;
+    const title = conversation.title || "New conversation";
+    if (!window.confirm(`Delete "${title}"? This can't be undone.`)) return;
+    setError("");
+    try {
+      await api.deleteConversation(conversation.id);
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : "Unable to delete conversation",
+      );
+      return;
+    }
+    const remaining = conversations.filter((item) => item.id !== conversation.id);
+    setConversations(remaining);
+    if (conversation.id !== conversationId) return;
+    // The open conversation was deleted: show the most recent one left, or an
+    // empty chat if none remain.
+    setFailedMessage(null);
+    const next = remaining[0];
+    if (next) {
+      await openConversation(next.id);
+    } else {
+      setConversationId("");
+      setMessages([]);
+      localStorage.removeItem(storageKey);
     }
   }
 
@@ -258,6 +349,7 @@ export default function ChatPage() {
             : item,
         ),
       );
+      refreshAppointments(response.result);
       setConversations((current) => {
         const updated: Conversation = {
           id: response.conversation_id,
@@ -300,7 +392,7 @@ export default function ChatPage() {
     if (message) void sendMessage(message);
   }
 
-  async function confirmBooking(pendingSlotId: string) {
+  async function confirmBooking(pendingSlotId: string, action: PendingAction = "book") {
     if (sending || !conversationId) return;
     setError("");
     setSending(true);
@@ -311,7 +403,7 @@ export default function ChatPage() {
         {
           id: generateUUID(),
           role: "user",
-          content: "Confirmed appointment for the selected time.",
+          content: CONFIRMATION_COPY[action].confirmedMessage,
         },
         {
           id: response.message.id,
@@ -320,9 +412,10 @@ export default function ChatPage() {
           result: response.result,
         },
       ]);
+      refreshAppointments(response.result);
     } catch (reason) {
       setError(
-        reason instanceof Error ? reason.message : "Unable to confirm this booking",
+        reason instanceof Error ? reason.message : "Unable to confirm this request",
       );
     } finally {
       setSending(false);
@@ -361,19 +454,35 @@ export default function ChatPage() {
               <span className="history-state">Your conversations appear here.</span>
             ) : (
               conversations.map((conversation) => (
-                <button
-                  type="button"
+                <div
                   key={conversation.id}
-                  className={`conversation-link ${conversation.id === conversationId ? "active" : ""}`}
-                  onClick={() => void openConversation(conversation.id)}
-                  disabled={sending}
+                  className={`conversation-item ${conversation.id === conversationId ? "active" : ""}`}
                 >
-                  <MessageCircle size={15} />
-                  <span>{conversation.title || "New conversation"}</span>
-                  {conversation.review_status === "pending_review" && (
-                    <small>Review</small>
+                  <button
+                    type="button"
+                    className={`conversation-link ${conversation.id === conversationId ? "active" : ""}`}
+                    onClick={() => void openConversation(conversation.id)}
+                    disabled={sending}
+                  >
+                    <MessageCircle size={15} />
+                    <span>{conversation.title || "New conversation"}</span>
+                    {conversation.review_status === "pending_review" && (
+                      <small>Review</small>
+                    )}
+                  </button>
+                  {conversation.review_status !== "pending_review" && (
+                    <button
+                      type="button"
+                      className="conversation-delete"
+                      onClick={() => void deleteConversation(conversation)}
+                      disabled={sending || loadingHistory}
+                      aria-label={`Delete conversation: ${conversation.title || "New conversation"}`}
+                      title="Delete conversation"
+                    >
+                      <Trash2 size={14} />
+                    </button>
                   )}
-                </button>
+                </div>
               ))
             )}
           </div>
@@ -491,18 +600,26 @@ export default function ChatPage() {
                             disabled={sending}
                             onClick={() =>
                               message.result?.pending_slot_id &&
-                              void confirmBooking(message.result.pending_slot_id)
+                              void confirmBooking(
+                                message.result.pending_slot_id,
+                                message.result.pending_action ?? "book",
+                              )
                             }
                           >
-                            Confirm booking
+                            {CONFIRMATION_COPY[message.result.pending_action ?? "book"].confirm}
                           </button>
                           <button
                             type="button"
                             className="button button-outline"
                             disabled={sending}
-                            onClick={() => void sendMessage("cancel booking")}
+                            onClick={() =>
+                              void sendMessage(
+                                CONFIRMATION_COPY[message.result?.pending_action ?? "book"]
+                                  .declineMessage,
+                              )
+                            }
                           >
-                            Cancel request
+                            {CONFIRMATION_COPY[message.result.pending_action ?? "book"].decline}
                           </button>
                         </div>
                       )}

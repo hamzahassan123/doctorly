@@ -38,6 +38,11 @@ class ConversationRepository:
             )
         )
 
+    def delete(self, conversation: Conversation) -> None:
+        """Delete a conversation; its messages go with it (cascade)."""
+        self.session.delete(conversation)
+        self.session.commit()
+
     def get_by_id(self, conversation_id: UUID) -> Conversation | None:
         return self.session.scalar(
             select(Conversation)

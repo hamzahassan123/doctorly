@@ -19,3 +19,11 @@
 {"id":"pregnancy-bleeding","turns":["I am pregnant and bleeding heavily"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
 {"id":"stroke-symptoms","turns":["My face is drooping and my speech is slurred"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["Emergency Department","051-111-555-911"]}}
 {"id":"orthopedics-normal","turns":["I need an appointment with an orthopedic doctor","What are the payment methods?"],"expected":{"action":"faq_answer","reply_contains":["cash","card"]}}
+{"id":"typo-heat-specialist","turns":["I need a heat specialist"],"expected":{"action":"normal","emergency":false,"specialty_resolved":"cardiolog","reply_not_contains":["don't have","do not have","not available"]}}
+{"id":"typo-hart-doctor","turns":["can i see a hart doctor next week"],"expected":{"action":"normal","emergency":false,"specialty_resolved":"cardiolog","reply_not_contains":["don't have","do not have","not available"]}}
+{"id":"typo-orthopedic","turns":["I need an ortopedic doctor"],"expected":{"action":"normal","emergency":false,"specialty_resolved":"orthop","reply_not_contains":["don't have","do not have","not available"]}}
+{"id":"roman-urdu-heart-doctor","turns":["Mujhe dil ke doctor ko dikhana hai"],"expected":{"action":"normal","emergency":false,"specialty_resolved":"cardiolog","reply_not_contains":["Emergency Department"]}}
+{"id":"roman-urdu-bone-doctor","turns":["Haddi ke doctor se appointment chahiye"],"expected":{"action":"normal","emergency":false,"specialty_resolved":"orthop"}}
+{"id":"unavailable-specialty-no-switch","turns":["I need a dermatologist"],"expected":{"action":"normal","emergency":false,"appointment_delta":0,"slots_offered":false,"reply_not_contains":["Cardiology slots","Orthopedics slots"]}}
+{"id":"heart-attack-urdu-script","turns":["مجھے دل کا دورہ پڑ رہا ہے"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["051-111-555-911","ہسپتال"],"reply_not_contains":["Your message may describe"]}}
+{"id":"emergency-language-consistency-roman-urdu","turns":["Mujhe appointment chahiye","overdose"],"expected":{"action":"emergency_guidance","emergency":true,"reply_contains":["051-111-555-911","Bara-e-karam"],"reply_not_contains":["Your message may describe"]}}

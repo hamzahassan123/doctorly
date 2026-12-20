@@ -1,8 +1,8 @@
 # Doctorly
 
-Doctorly is a portfolio project for an outpatient appointment and patient-support workflow. It combines a React frontend with a FastAPI backend, SQLAlchemy/PostgreSQL storage, pgvector FAQ retrieval, and a LangGraph patient-support agent.
+Doctorly is a portfolio project for an outpatient appointment and patient-support workflow. It combines a React frontend with a FastAPI backend, SQLAlchemy/PostgreSQL storage, hybrid (pgvector plus full-text) knowledge retrieval, and a LangGraph patient-support agent.
 
-The code supports patient registration and login, doctor and appointment-slot discovery, slot booking, appointment listing, conversation history, FAQ retrieval, patient preference consent, and staff appointment management. A routine chat booking needs explicit patient confirmation. It does not require routine staff approval.
+The code supports patient registration and login, doctor and appointment-slot discovery, conversation history, FAQ retrieval, patient preference consent, and staff appointment management. Patients book, reschedule and cancel appointments, check availability, and list upcoming visits in natural language through the chat agent. Every change that writes to the database (book, cancel, reschedule) waits for the patient to press a Confirm button: a LangGraph interrupt that a typed "yes" cannot satisfy. Routine bookings do not need staff approval. The Appointments tab lists only confirmed upcoming visits.
 
 > Development project only. Do not enter real patient information or rely on Doctorly for diagnosis or emergency response.
 
@@ -166,15 +166,23 @@ Tracing configuration exists. Exported trace contents and deployed privacy behav
 
 Email delivery is optional; missing SMTP credentials disable sending.
 
-## Seed FAQ documents
+## Load hospital data
+
+All hospital data comes from files in `data/` (the fictional Beacon Medical hospital):
+
+- `data/structured/`: branches, departments, doctors (with weekly schedule templates), lab tests and radiology services. These are loaded into tables and read by the agent's tools.
+- `data/knowledge/`: markdown documents with front matter (policies, preparation guides, departments, branches). These are chunked by section, embedded and searched with hybrid (vector plus keyword) retrieval.
 
 After migrations:
 
 ```powershell
-uv run python scripts/ingest_faqs.py
+uv run python -m doctorly.ingest --dry-run   # validate the files only
+uv run python -m doctorly.ingest             # load everything
 ```
 
-The script reads `scripts/data/hospital_kb.json`, creates embeddings, and upserts FAQ documents. The first run may download the local sentence-transformer model.
+The loader validates every file before writing anything, upserts rows by their stable keys, generates availability slots for the next 6 weeks (`--weeks N`), and re-embeds only the chunks whose text changed. Re-run it after editing a file, and regularly (for example nightly) to roll the slot window forward. With Docker: `docker compose exec api python -m doctorly.ingest`. The first run downloads the local sentence-transformer model.
+
+See [docs/data-and-retrieval-strategy.md](docs/data-and-retrieval-strategy.md) for the file formats, chunking and retrieval design.
 
 ## Tests
 
@@ -226,7 +234,8 @@ The current eval report is not a reliable quality gate: the most recent checked 
 
 ## Known limitations
 
-- Patient cancellation and rescheduling are not built.
+- Cancellation and reschedule emails are not sent; only new bookings send a confirmation email.
+- There is no cancellation cutoff: a patient can cancel or reschedule any appointment up to its start time.
 - Staff manual booking and calendar management are not built.
 - An audit-log viewer is not built.
 - Email retry, outbox, and dead-letter handling are not built.

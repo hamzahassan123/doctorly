@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -55,3 +57,24 @@ def get_llm() -> BaseChatModel:
         raise LLMConfigurationError(
             f"The LangChain integration for {provider} is not installed"
         ) from exc
+
+
+@lru_cache(maxsize=4)
+def _cached_llm(_settings_key: tuple[object, ...]) -> BaseChatModel:
+    return get_llm()
+
+
+def get_cached_llm() -> BaseChatModel:
+    """Reuse one chat client per provider configuration instead of building
+    a new client (and connection pool) on every request."""
+    settings = get_settings()
+    return _cached_llm(
+        (
+            settings.llm_provider,
+            settings.llm_model,
+            settings.llm_timeout_seconds,
+            settings.gemini_api_key,
+            settings.openai_api_key,
+            settings.groq_api_key,
+        )
+    )

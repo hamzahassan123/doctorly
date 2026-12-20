@@ -9,12 +9,15 @@ from sqlalchemy import (
     JSON,
     Boolean,
     CheckConstraint,
+    Column,
     Date,
     Enum,
     ForeignKey,
     Index,
+    Integer,
     PrimaryKeyConstraint,
     String,
+    Table,
     Text,
     UniqueConstraint,
     Uuid,
@@ -117,16 +120,117 @@ class PatientProfile(TimestampMixin, Base):
     )
 
 
+def _json_list() -> Any:
+    """A JSON column holding a list; empty by default."""
+    return mapped_column(JSON, nullable=False, default=list, server_default=text("'[]'"))
+
+
+class Branch(TimestampMixin, Base):
+    """A hospital branch, loaded from data/structured/branches.json."""
+
+    __tablename__ = "branches"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    key: Mapped[str] = mapped_column(String(60), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    short_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    branch_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    is_main: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    beds: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    address: Mapped[str] = mapped_column(String(300), nullable=False)
+    city: Mapped[str] = mapped_column(String(80), nullable=False)
+    phone: Mapped[str] = mapped_column(String(60), nullable=False)
+    emergency_phone: Mapped[str | None] = mapped_column(String(60))
+    whatsapp: Mapped[str | None] = mapped_column(String(60))
+    email: Mapped[str | None] = mapped_column(String(200))
+    opd_hours: Mapped[dict[str, str]] = mapped_column(
+        JSON, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    lab_collection_hours: Mapped[dict[str, str]] = mapped_column(
+        JSON, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    emergency_24h: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    facilities: Mapped[list[str]] = _json_list()
+    services: Mapped[list[str]] = _json_list()
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+
+
+class Department(TimestampMixin, Base):
+    """A clinical department; `specialty` is the label doctors are filed under."""
+
+    __tablename__ = "departments"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    key: Mapped[str] = mapped_column(String(60), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    specialty: Mapped[str] = mapped_column(String(120), nullable=False, unique=True)
+    branch_keys: Mapped[list[str]] = _json_list()
+    aliases: Mapped[list[str]] = _json_list()
+    services: Mapped[list[str]] = _json_list()
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+
+
+doctor_branches = Table(
+    "doctor_branches",
+    Base.metadata,
+    Column(
+        "doctor_id",
+        Uuid,
+        ForeignKey("doctors.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column(
+        "branch_id",
+        Uuid,
+        ForeignKey("branches.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+)
+
+
 class Doctor(TimestampMixin, Base):
     __tablename__ = "doctors"
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    # Stable key from data/structured/doctors.json; NULL for doctors created
+    # some other way (tests, old seed data).
+    key: Mapped[str | None] = mapped_column(String(80), unique=True)
     display_name: Mapped[str] = mapped_column(String(200), nullable=False)
     specialty: Mapped[str] = mapped_column(String(120), nullable=False)
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true")
     )
+    department_id: Mapped[UUID | None] = mapped_column(
+        Uuid, ForeignKey("departments.id", ondelete="SET NULL")
+    )
+    grade: Mapped[str | None] = mapped_column(String(60))
+    title: Mapped[str | None] = mapped_column(String(200))
+    gender: Mapped[str | None] = mapped_column(String(10))
+    experience_years: Mapped[int | None] = mapped_column(Integer)
+    fee_pkr: Mapped[int | None] = mapped_column(Integer)
+    online_consultation: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    qualifications: Mapped[list[str]] = _json_list()
+    languages: Mapped[list[str]] = _json_list()
+    interests: Mapped[list[str]] = _json_list()
+    # Weekly template the loader expands into availability slots:
+    # [{"branch": key, "days": ["mon"], "start": "10:00", "end": "13:00",
+    #   "slot_minutes": 20}, ...]
+    schedule: Mapped[list[dict[str, Any]]] = _json_list()
 
+    department: Mapped[Department | None] = relationship()
+    branches: Mapped[list[Branch]] = relationship(
+        secondary=doctor_branches, order_by="Branch.key"
+    )
     availability_slots: Mapped[list[AvailabilitySlot]] = relationship(
         back_populates="doctor"
     )
@@ -155,8 +259,12 @@ class AvailabilitySlot(Base):
     )
     starts_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     ends_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    branch_id: Mapped[UUID | None] = mapped_column(
+        Uuid, ForeignKey("branches.id", ondelete="RESTRICT")
+    )
 
     doctor: Mapped[Doctor] = relationship(back_populates="availability_slots")
+    branch: Mapped[Branch | None] = relationship()
     appointments: Mapped[list[Appointment]] = relationship(
         back_populates="availability_slot"
     )
@@ -254,28 +362,103 @@ class IngestionJob(TimestampMixin, Base):
         nullable=False,
     )
     error_message: Mapped[str | None] = mapped_column(String(1000))
+    # Counts from the run, e.g. {"doctors": 30, "slots_created": 812}.
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False, default=dict, server_default=text("'{}'")
+    )
 
 
-class FAQDocument(TimestampMixin, Base):
-    __tablename__ = "faq_documents"
+class LabTest(TimestampMixin, Base):
+    """A laboratory test from data/structured/lab_tests.csv."""
+
+    __tablename__ = "lab_tests"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    code: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), nullable=False)
+    sample_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    fasting_required: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    fasting_hours: Mapped[int] = mapped_column(Integer, nullable=False)
+    turnaround: Mapped[str] = mapped_column(String(80), nullable=False)
+    price_pkr: Mapped[int] = mapped_column(Integer, nullable=False)
+    home_collection: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    branch_keys: Mapped[list[str]] = _json_list()
+    aliases: Mapped[list[str]] = _json_list()
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+
+
+class RadiologyService(TimestampMixin, Base):
+    """An imaging or cardiac diagnostic service from radiology_services.csv."""
+
+    __tablename__ = "radiology_services"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    code: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    modality: Mapped[str] = mapped_column(String(60), nullable=False)
+    body_part: Mapped[str] = mapped_column(String(120), nullable=False)
+    contrast: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    preparation_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    report_turnaround: Mapped[str] = mapped_column(String(80), nullable=False)
+    appointment_required: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    price_pkr: Mapped[int] = mapped_column(Integer, nullable=False)
+    branch_keys: Mapped[list[str]] = _json_list()
+    aliases: Mapped[list[str]] = _json_list()
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+
+
+class KnowledgeChunk(TimestampMixin, Base):
+    """One retrievable section of a data/knowledge markdown document.
+
+    `embed_text` (context header + content) is what gets embedded and
+    keyword-indexed; `content` is what is shown to the model. Keyword search
+    uses to_tsvector('english', embed_text), indexed by a GIN expression
+    index created in the migration.
+    """
+
+    __tablename__ = "knowledge_chunks"
     __table_args__ = (
         Index(
-            "ix_faq_documents_embedding_hnsw",
+            "ix_knowledge_chunks_embedding_hnsw",
             "embedding",
             postgresql_using="hnsw",
             postgresql_ops={"embedding": "vector_cosine_ops"},
             postgresql_with={"m": 16, "ef_construction": 64},
         ),
+        Index("ix_knowledge_chunks_doc_id", "doc_id"),
+        Index("ix_knowledge_chunks_status", "status"),
     )
-    # (postgresql_using, postgresql_ops, postgresql_with) inko Database Index Options ya Storage Parameters / Tuning Parameter kehty hain. Yeh database ke internal search engine ke liye instructions/settings hain ke woh data ko physical hard drive ya RAM par kaise arrange karega.
+
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
-    document_key: Mapped[str] = mapped_column(String(150), nullable=False, unique=True)
+    chunk_key: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
+    doc_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
-    content: Mapped[str] = mapped_column(String, nullable=False)
+    section_title: Mapped[str] = mapped_column(String(255), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    embed_text: Mapped[str] = mapped_column(Text, nullable=False)
     source: Mapped[str] = mapped_column(String(255), nullable=False)
+    doc_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    category: Mapped[str] = mapped_column(String(60), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    # Pipe-delimited keys ("|all|" or "|isb-g10|rwp-saddar|") so a branch
+    # filter is a portable LIKE '%|key|%'.
+    branches: Mapped[str] = mapped_column(String(255), nullable=False)
+    departments: Mapped[str] = mapped_column(String(500), nullable=False)
+    effective_from: Mapped[date | None] = mapped_column(Date)
+    effective_to: Mapped[date | None] = mapped_column(Date)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSON, nullable=False, default=dict, server_default=text("'{}'")
     )
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    token_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    embedding_model: Mapped[str] = mapped_column(String(120), nullable=False)
     embedding: Mapped[list[float]] = mapped_column(Vector(384), nullable=False)
 
 

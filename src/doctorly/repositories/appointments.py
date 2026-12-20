@@ -8,6 +8,7 @@ from doctorly.models import (
     Appointment,
     AppointmentStatus,
     AvailabilitySlot,
+    Branch,
     Doctor,
 )
 
@@ -27,6 +28,7 @@ class AppointmentRepository:
         doctor_id: UUID | None = None,
         specialty: str | None = None,
         doctor_name: str | None = None,
+        branch_key: str | None = None,
         starts_after: datetime | None = None,
         starts_before: datetime | None = None,
         limit: int | None = None,
@@ -43,7 +45,10 @@ class AppointmentRepository:
         )
         query = (
             select(AvailabilitySlot)
-            .options(joinedload(AvailabilitySlot.doctor))
+            .options(
+                joinedload(AvailabilitySlot.doctor),
+                joinedload(AvailabilitySlot.branch),
+            )
             .join(Doctor)
             .where(
                 Doctor.is_active.is_(True),
@@ -52,6 +57,8 @@ class AppointmentRepository:
             )
             .order_by(AvailabilitySlot.starts_at)
         )
+        if branch_key:
+            query = query.where(AvailabilitySlot.branch.has(Branch.key == branch_key))
         if doctor_id is not None:
             query = query.where(AvailabilitySlot.doctor_id == doctor_id)
         if specialty:
@@ -122,14 +129,60 @@ class AppointmentRepository:
             .where(Appointment.booking_request_id == booking_request_id)
         )
 
-    def get_for_patient(self, patient_id: UUID) -> list[Appointment]:
-        return list(
-            self.session.scalars(
-                select(Appointment)
-                .options(selectinload(Appointment.availability_slot))
-                .where(Appointment.patient_id == patient_id)
-                .order_by(Appointment.created_at.desc())
-            ).all()
+    def get_for_patient(
+        self,
+        patient_id: UUID,
+        *,
+        statuses: tuple[AppointmentStatus, ...] | None = None,
+        upcoming_only: bool = False,
+        past_only: bool = False,
+        now: datetime | None = None,
+    ) -> list[Appointment]:
+        """A patient's appointments with slot and doctor loaded.
+
+        Unfiltered lists keep the newest booking first. Upcoming lists are in
+        visit order (soonest first); past lists are most recent visit first.
+        """
+        current_time = now or datetime.now(UTC)
+        query = (
+            select(Appointment)
+            .join(Appointment.availability_slot)
+            .options(
+                selectinload(Appointment.availability_slot).joinedload(
+                    AvailabilitySlot.doctor
+                )
+            )
+            .where(Appointment.patient_id == patient_id)
+        )
+        if statuses:
+            query = query.where(Appointment.status.in_(statuses))
+        if upcoming_only:
+            query = query.where(AvailabilitySlot.starts_at > current_time).order_by(
+                AvailabilitySlot.starts_at
+            )
+        elif past_only:
+            query = query.where(AvailabilitySlot.starts_at <= current_time).order_by(
+                AvailabilitySlot.starts_at.desc()
+            )
+        else:
+            query = query.order_by(Appointment.created_at.desc())
+        return list(self.session.scalars(query).all())
+
+    def get_for_patient_by_id(
+        self, patient_id: UUID, appointment_id: UUID
+    ) -> Appointment | None:
+        """One appointment, only when it belongs to the patient."""
+        return self.session.scalar(
+            select(Appointment)
+            .options(
+                selectinload(Appointment.availability_slot).joinedload(
+                    AvailabilitySlot.doctor
+                )
+            )
+            .where(
+                Appointment.id == appointment_id,
+                Appointment.patient_id == patient_id,
+            )
         )
 
     def count_bookings_since(
@@ -150,7 +203,9 @@ class AppointmentRepository:
         query = (
             select(Appointment)
             .options(
-                selectinload(Appointment.availability_slot),
+                selectinload(Appointment.availability_slot).joinedload(
+                    AvailabilitySlot.doctor
+                ),
                 selectinload(Appointment.patient_profile),
             )
             .order_by(Appointment.created_at.desc())
@@ -163,7 +218,9 @@ class AppointmentRepository:
         return self.session.scalar(
             select(Appointment)
             .options(
-                selectinload(Appointment.availability_slot),
+                selectinload(Appointment.availability_slot).joinedload(
+                    AvailabilitySlot.doctor
+                ),
                 selectinload(Appointment.patient_profile),
             )
             .where(Appointment.id == appointment_id)

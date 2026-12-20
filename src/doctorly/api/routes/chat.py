@@ -5,7 +5,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 from sse_starlette.event import ServerSentEvent
@@ -13,11 +13,16 @@ from sse_starlette.sse import EventSourceResponse
 from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
-from doctorly.agents.graph import PROMPT_VERSION, patient_support_graph
+from doctorly.agents.booking_rules import is_confirmation_only
+from doctorly.agents.graph import (
+    PROMPT_VERSION,
+    format_slot_time,
+    patient_support_graph,
+)
 from doctorly.agents.safety import (
     classify_emergency,
-    classifier_caution,
-    emergency_response,
+    localized_classifier_caution,
+    localized_emergency_response,
 )
 from doctorly.core.llm import LLMConfigurationError
 from doctorly.core.security import require_patient
@@ -87,6 +92,110 @@ def _pending_confirmation_slot(conversation: Conversation) -> str | None:
     return None
 
 
+def _output_slots(output: dict[str, object]) -> object:
+    """Slot buttons for this reply: the graph's per-turn list when present."""
+    if "visible_slots" in output:
+        return output["visible_slots"]
+    return output.get("available_slots", [])
+
+
+def _pending_confirmation_slots(conversation: Conversation) -> list[object]:
+    for message in reversed(conversation.messages):
+        if message.role == "assistant":
+            slots = message.metadata_json.get("available_slots")
+            return list(slots) if isinstance(slots, list) else []
+    return []
+
+
+def _pending_confirmation_action(conversation: Conversation) -> str:
+    for message in reversed(conversation.messages):
+        if message.role == "assistant":
+            action = message.metadata_json.get("pending_action")
+            return action if action in {"cancel", "reschedule"} else "book"
+    return "book"
+
+
+_CONFIRMATION_TEXT = {
+    "book": "Confirmed appointment for the selected time.",
+    "cancel": "Confirmed cancelling the appointment.",
+    "reschedule": "Confirmed moving the appointment to the new time.",
+}
+
+
+def _confirmation_reminder(slots: list[object], action: str = "book") -> str:
+    if action == "cancel":
+        return (
+            "Your cancellation is still waiting. Typed replies can't confirm it: "
+            "please press Confirm cancellation, or Keep appointment."
+        )
+    if action == "reschedule":
+        return (
+            "Your new time is still waiting. Typed replies can't confirm it: "
+            "please press Confirm new time, or Keep current time."
+        )
+    slot = slots[0] if slots and isinstance(slots[0], dict) else {}
+    details = (
+        f" for {slot.get('doctor_name')} ({slot.get('specialty')})"
+        if slot.get("doctor_name")
+        else ""
+    )
+    return (
+        f"Your booking{details} is still waiting. Typed replies can't confirm a "
+        "booking: please press the Confirm booking button, or Cancel request to "
+        "drop it."
+    )
+
+
+def _confirmation_prompt(value: dict[str, object]) -> dict[str, object] | None:
+    """The reply and button state for a pending confirmation interrupt."""
+    slot_id = value.get("pending_slot_id")
+    if not isinstance(slot_id, str):
+        return None
+    action = value.get("action") or "book"
+    slot = value.get("slot")
+    appointment = value.get("appointment")
+    if action == "cancel" and isinstance(appointment, dict):
+        response = (
+            "Please confirm you want to cancel your appointment with "
+            f"{appointment.get('doctor_name')} ({appointment.get('specialty')}) on "
+            f"{format_slot_time(appointment.get('starts_at'))} (Karachi time). "
+            "Nothing changes until you press Confirm cancellation."
+        )
+        shown_slots: list[object] = []
+    elif (
+        action == "reschedule"
+        and isinstance(slot, dict)
+        and isinstance(appointment, dict)
+    ):
+        response = (
+            "Please confirm moving your appointment with "
+            f"{appointment.get('doctor_name')} from "
+            f"{format_slot_time(appointment.get('starts_at'))} to "
+            f"{format_slot_time(slot.get('starts_at'))} with "
+            f"{slot.get('doctor_name')} ({slot.get('specialty')}), Karachi time. "
+            "Nothing changes until you press Confirm new time."
+        )
+        shown_slots = []
+    elif action == "book" and isinstance(slot, dict):
+        response = (
+            f"Please confirm this appointment: {slot.get('doctor_name')} "
+            f"({slot.get('specialty')}) on "
+            f"{format_slot_time(slot.get('starts_at'))} "
+            "(Karachi time). Nothing is booked until you press Confirm."
+        )
+        shown_slots = [slot]
+    else:
+        return None
+    return {
+        "intent": "booking",
+        "response": response,
+        "available_slots": shown_slots,
+        "awaiting_confirmation": True,
+        "pending_slot_id": slot_id,
+        "pending_action": action,
+    }
+
+
 async def _run_graph(
     request: Request,
     conversation: Conversation,
@@ -142,20 +251,7 @@ async def _run_graph(
                     isinstance(value, dict)
                     and value.get("type") == "patient_booking_confirmation"
                 ):
-                    slot = value.get("slot")
-                    slot_id = value.get("pending_slot_id")
-                    if isinstance(slot, dict) and isinstance(slot_id, str):
-                        final_output = {
-                            "intent": "booking",
-                            "response": (
-                                f"Please confirm this appointment: {slot.get('doctor_name')} "
-                                f"({slot.get('specialty')}) at {slot.get('starts_at')} "
-                                "Asia/Karachi time. Nothing is booked until you press Confirm."
-                            ),
-                            "available_slots": [slot],
-                            "awaiting_confirmation": True,
-                            "pending_slot_id": slot_id,
-                        }
+                    final_output = _confirmation_prompt(value) or final_output
         final_output = _result_from_update(update_data) or final_output
     if safety_caution_needed and final_output is None:
         final_output = {}
@@ -194,6 +290,10 @@ def _release_turn(session: Session, conversation_id: UUID) -> None:
         .values(active_turn_id=None, active_turn_until=None)
     )
     session.commit()
+
+
+def _emergency_translator(request: Request) -> object | None:
+    return getattr(request.app.state, "emergency_translator", None)
 
 
 def _pending_review_emergency(
@@ -242,7 +342,9 @@ def _pending_review_emergency(
     if existing_user is None:
         repository.add_user_message(conversation.id, client_message_id, message)
     if category is None:
-        response_text = classifier_caution()
+        response_text = localized_classifier_caution(
+            history[-8:], translator=_emergency_translator(request)
+        )
         result: dict[str, object] = {
             "intent": "clarifying",
             "retrieved_context": [],
@@ -250,7 +352,9 @@ def _pending_review_emergency(
             "safety_caution": True,
         }
     else:
-        response_text = emergency_response(category)
+        response_text = localized_emergency_response(
+            category, history[-8:], translator=_emergency_translator(request)
+        )
         result = {
             "intent": "emergency",
             "category": category,
@@ -334,13 +438,10 @@ async def _stream_message(
             return EventSourceResponse(replay())
 
     pending_slot_id = _pending_confirmation_slot(conversation)
-    safety_history = [
-        HumanMessage(content=item.content)
-        if item.role == "user"
-        else AIMessage(content=item.content)
-        for item in conversation.messages[-7:]
-    ]
-    safety_history.append(HumanMessage(content=message))
+    pending_slots = (
+        _pending_confirmation_slots(conversation) if pending_slot_id else []
+    )
+    pending_action = _pending_confirmation_action(conversation)
 
     if not _acquire_turn(session, conversation, client_message_id):
         raise HTTPException(
@@ -348,6 +449,13 @@ async def _stream_message(
             detail="Another message is being processed for this conversation",
         )
 
+    # Recent patient wording, so a safety notice matches the conversation's
+    # language even when this message alone does not show it.
+    language_history = [
+        HumanMessage(content=item.content)
+        for item in conversation.messages[-8:]
+        if item.role == "user" and item.client_message_id != client_message_id
+    ] + [HumanMessage(content=message)]
     if existing_user_message is None:
         repository.add_user_message(conversation.id, client_message_id, message)
     conversation.updated_at = datetime.now(UTC)
@@ -368,13 +476,26 @@ async def _stream_message(
                 patient_id=patient.id,
                 thread_id=thread_id,
             )
-            if pending_slot_id is not None:
+            reminder_only = pending_slot_id is not None and is_confirmation_only(
+                message
+            )
+            if reminder_only:
+                # A typed "yes" is never booking authorization, but it must not
+                # silently discard the pending booking either: keep it open and
+                # point the patient at the button. No model call is needed.
+                output: dict[str, object] | None = {
+                    "intent": "booking",
+                    "response": _confirmation_reminder(pending_slots, pending_action),
+                    "available_slots": pending_slots,
+                    "awaiting_confirmation": True,
+                    "pending_slot_id": pending_slot_id,
+                    "pending_action": pending_action,
+                }
+                interrupted = True
+            elif pending_slot_id is not None:
                 # The pending graph task cannot accept a new message until its
-                # booking tool is explicitly declined. Screen the typed turn first.
-                classify_emergency(
-                    safety_history,
-                    classifier=getattr(request.app.state, "emergency_classifier", None),
-                )
+                # booking tool is declined. The new message itself is screened
+                # by the graph's safety gate in the run below.
                 await _run_graph(
                     request,
                     conversation_for_graph,
@@ -388,13 +509,14 @@ async def _stream_message(
                         "pending_slot_id": pending_slot_id,
                     },
                 )
-            output, interrupted = await _run_graph(
-                request,
-                conversation_for_graph,
-                patient,
-                client_message_id,
-                message,
-            )
+            if not reminder_only:
+                output, interrupted = await _run_graph(
+                    request,
+                    conversation_for_graph,
+                    patient,
+                    client_message_id,
+                    message,
+                )
             if await request.is_disconnected():
                 return
 
@@ -403,7 +525,7 @@ async def _stream_message(
                 result = {
                     "intent": output.get("intent", "clarifying"),
                     "retrieved_context": output.get("retrieved_context", []),
-                    "available_slots": output.get("available_slots", []),
+                    "available_slots": _output_slots(output),
                 }
                 if output.get("safety_caution") is True:
                     result["safety_caution"] = True
@@ -413,6 +535,10 @@ async def _stream_message(
                     result["awaiting_confirmation"] = output["awaiting_confirmation"]
                 if "pending_slot_id" in output:
                     result["pending_slot_id"] = output["pending_slot_id"]
+                if output.get("pending_action"):
+                    result["pending_action"] = output["pending_action"]
+                if output.get("appointment_action"):
+                    result["appointment_action"] = output["appointment_action"]
                 if interrupted:
                     result["status"] = "awaiting_confirmation"
                 if output.get("emergency_category"):
@@ -421,7 +547,12 @@ async def _stream_message(
                 raise RuntimeError("The patient-support graph returned no response")
 
             if output is not None and output.get("safety_caution") is True:
-                response_text = f"{response_text}\n\n{classifier_caution()}"
+                caution = await asyncio.to_thread(
+                    localized_classifier_caution,
+                    language_history,
+                    _emergency_translator(request),
+                )
+                response_text = f"{response_text}\n\n{caution}"
                 result["safety_caution"] = True
 
             with Session(bind=session.get_bind()) as write_session:
@@ -543,6 +674,50 @@ def get_conversation(
     }
 
 
+@router.delete("/conversations/{conversation_id}", status_code=204)
+async def delete_conversation(
+    conversation_id: UUID,
+    http_request: Request,
+    patient: User = Depends(require_patient),
+    session: Session = Depends(get_session),
+) -> Response:
+    repository = ConversationRepository(session)
+    conversation = repository.get_for_patient(conversation_id, patient.id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    if conversation.review_status == "pending_review":
+        raise HTTPException(
+            status_code=409,
+            detail="This conversation is waiting for staff review and can't be deleted yet",
+        )
+    active_until = conversation.active_turn_until
+    if active_until is not None:
+        if active_until.tzinfo is None:
+            active_until = active_until.replace(tzinfo=UTC)
+        if active_until > datetime.now(UTC):
+            raise HTTPException(
+                status_code=409,
+                detail="A reply is still being written. Try again in a moment.",
+            )
+    thread_id = str(conversation.thread_id)
+    repository.delete(conversation)
+
+    # The agent's saved state for this conversation lives in the LangGraph
+    # checkpointer, keyed by thread id: remove it too. Best effort, since the
+    # conversation itself is already gone.
+    checkpointer = getattr(graph_for_request(http_request), "checkpointer", None)
+    delete_thread = getattr(checkpointer, "adelete_thread", None)
+    if delete_thread is not None:
+        try:
+            await delete_thread(thread_id)
+        except Exception as error:
+            logger.warning(
+                "Could not delete conversation checkpoint",
+                extra={"error_type": type(error).__name__},
+            )
+    return Response(status_code=204)
+
+
 @router.post("/conversations/{conversation_id}/messages")
 async def send_conversation_message(
     conversation_id: UUID,
@@ -602,7 +777,7 @@ async def confirm_conversation_booking(
         )
 
     repository = ConversationRepository(session)
-    confirmation_text = "Confirmed appointment for the selected time."
+    confirmation_text = _CONFIRMATION_TEXT[_pending_confirmation_action(conversation)]
     existing_user = repository.get_message_by_client_id(
         conversation_id, request.client_message_id
     )
@@ -662,9 +837,15 @@ async def confirm_conversation_booking(
             result: dict[str, object] = {
                 "intent": output.get("intent", "booking"),
                 "retrieved_context": output.get("retrieved_context", []),
-                "available_slots": output.get("available_slots", []),
+                "available_slots": _output_slots(output),
             }
-            for key in ("appointment_id", "awaiting_confirmation", "pending_slot_id"):
+            for key in (
+                "appointment_id",
+                "appointment_action",
+                "awaiting_confirmation",
+                "pending_slot_id",
+                "pending_action",
+            ):
                 if key in output:
                     result[key] = output[key]
 
@@ -708,7 +889,7 @@ async def confirm_conversation_booking(
             )
             yield _sse(
                 "error",
-                {"detail": "The booking could not be confirmed. Please try again."},
+                {"detail": "The request could not be confirmed. Please try again."},
             )
         finally:
             if not completed:

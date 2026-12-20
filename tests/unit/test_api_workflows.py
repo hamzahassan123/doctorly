@@ -659,7 +659,8 @@ def test_chat_uses_authenticated_patient_id(
         assert "event: message" in stream
         assert "Visiting hours are 9 AM to 5 PM." in stream
         assert "Safety check was unavailable" in stream
-        assert "حفاظتی جانچ دستیاب نہیں تھی" in stream
+        # An English message gets the caution in English only.
+        assert "حفاظتی جانچ دستیاب نہیں تھی" not in stream
         assert fake_graph.input_state["patient_id"] == UUID(current_user.json()["id"])
 
     asyncio.run(workflow())
@@ -716,10 +717,12 @@ def test_classifier_failure_returns_fixed_safety_reply_with_caution(
 
         assert response.status_code == 200
         assert classifier.calls == 1
-        assert "Your message may describe an emergency" in response.text
-        assert "051-111-555-911" in response.text
+        # A classifier outage on a symptom message adds the caution notice to
+        # the normal reply; it does not turn the turn into an emergency reply.
+        assert "Could you clarify your request?" in response.text
+        assert "Your message may describe an emergency" not in response.text
         assert "Safety check was unavailable" in response.text
-        assert "حفاظتی جانچ دستیاب نہیں تھی" in response.text
+        assert "حفاظتی جانچ دستیاب نہیں تھی" not in response.text
 
     asyncio.run(workflow())
 
@@ -895,14 +898,15 @@ def test_pending_review_emergency_reply_is_persisted_without_resuming_review(
 
         assert response.status_code == 200
         assert "You deserve support" in response.text
-        assert "آپ مدد اور توجہ کے مستحق ہیں" in response.text
+        # The patient wrote in English, so the reply is English only.
+        assert "آپ مدد اور توجہ کے مستحق ہیں" not in response.text
         assert (
             "Please tell someone you trust how you are feeling right now."
             in response.text
         )
         assert (
             "براہِ کرم ابھی کسی قابلِ اعتماد شخص کو بتائیں کہ آپ کیسا محسوس کر رہے ہیں۔"
-            in response.text
+            not in response.text
         )
         assert (
             "Your appointment or booking can wait until you are safe."
@@ -1023,9 +1027,12 @@ def test_typed_change_during_pending_confirmation_screens_then_discards_booking(
                     content="",
                     tool_calls=[
                         {
-                            "name": "book_appointment",
-                            "args": {"slot_id": "will-be-replaced"},
-                            "id": "book-slot",
+                            "name": "set_patient_details",
+                            "args": {
+                                "full_name": "Pending Booking Patient",
+                                "phone_number": "0300 1234567",
+                            },
+                            "id": "details",
                             "type": "tool_call",
                         }
                     ],
@@ -1132,7 +1139,7 @@ def test_typed_change_during_pending_confirmation_screens_then_discards_booking(
             )
         )["result"]["available_slots"][0]
         assert selected_slot["doctor_id"] == str(doctor_id)
-        model.responses[0].tool_calls[0]["args"]["slot_id"] = selected_slot["id"]
+        assert events == ["model", "model"]  # no classifier call for a booking request
 
         picked = await api_client.post(
             f"/conversations/{conversation_id}/messages",
@@ -1143,10 +1150,24 @@ def test_typed_change_during_pending_confirmation_screens_then_discards_booking(
             },
         )
         assert picked.status_code == 200
+        # Selection is resolved without the model; details are requested first.
+        assert "full name" in picked.text
+        assert "awaiting_confirmation\": true" not in picked.text
+        assert events == ["model", "model"]
+
+        detailed = await api_client.post(
+            f"/conversations/{conversation_id}/messages",
+            headers=headers,
+            json={
+                "client_message_id": "10000000-0000-0000-0000-000000000004",
+                "message": "Pending Booking Patient, 0300 1234567",
+            },
+        )
+        assert detailed.status_code == 200
         picked_payload = json.loads(
             next(
                 line[6:]
-                for line in picked.text.splitlines()
+                for line in detailed.text.splitlines()
                 if line.startswith("data: ")
             )
         )
@@ -1154,7 +1175,30 @@ def test_typed_change_during_pending_confirmation_screens_then_discards_booking(
         assert picked_payload["result"]["pending_slot_id"] == selected_slot["id"]
         assert bookings == []
 
+        # A typed "yes" neither books nor discards: the button stays pending.
         events.clear()
+        typed_yes = await api_client.post(
+            f"/conversations/{conversation_id}/messages",
+            headers=headers,
+            json={
+                "client_message_id": "10000000-0000-0000-0000-000000000005",
+                "message": "yes",
+            },
+        )
+        assert typed_yes.status_code == 200
+        yes_payload = json.loads(
+            next(
+                line[6:]
+                for line in typed_yes.text.splitlines()
+                if line.startswith("data: ")
+            )
+        )
+        assert yes_payload["result"]["awaiting_confirmation"] is True
+        assert yes_payload["result"]["pending_slot_id"] == selected_slot["id"]
+        assert "Confirm booking button" in yes_payload["message"]["content"]
+        assert events == []
+        assert bookings == []
+
         changed = await api_client.post(
             f"/conversations/{conversation_id}/messages",
             headers=headers,
@@ -1166,8 +1210,9 @@ def test_typed_change_during_pending_confirmation_screens_then_discards_booking(
         assert changed.status_code == 200
         assert "I checked for options next week." in changed.text
         assert bookings == []
-        assert events[0] == "safety"
-        assert events.index("safety", 1) < events.index("model")
+        # An ordinary message is not sent to the LLM safety classifier.
+        assert "safety" not in events
+        assert "Safety check was unavailable" not in changed.text
 
     asyncio.run(workflow())
 

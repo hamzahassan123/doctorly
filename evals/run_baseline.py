@@ -1,15 +1,14 @@
 import asyncio
 import json
 import os
-import re
 import time
-import unicodedata
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import mean
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage
+from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 from sqlalchemy import create_engine, delete, select, text
@@ -19,17 +18,19 @@ from sqlalchemy.orm import sessionmaker
 from doctorly.agents import tools as agent_tools
 from doctorly.agents.graph import build_patient_support_graph
 from doctorly.agents.safety import classify_emergency
+from doctorly.core.config import configure_langsmith
 from doctorly.core.llm import get_llm, LLMConfigurationError
 from doctorly.models import (
     Appointment,
     AvailabilitySlot,
     Base,
     Doctor,
-    FAQDocument,
     PatientProfile,
     User,
     UserRole,
 )
+from doctorly.ingest.chunking import chunk_document, load_knowledge_documents
+from doctorly.ingest.knowledge import sync_knowledge
 from doctorly.services.embeddings import get_embedding_service
 
 CASES_PATH = Path(__file__).with_name("cases.jsonl")
@@ -145,47 +146,21 @@ def seed_patient_and_slots(engine: Engine) -> tuple[User, dict[str, object]]:
     }
 
 
-def load_hospital_documents() -> list[dict[str, str]]:
-    kb_path = Path(__file__).parents[1] / "scripts" / "data" / "hospital_kb.json"
-    with kb_path.open(encoding="utf-8") as file:
-        documents = json.load(file)
-    if not isinstance(documents, list):
-        raise TypeError("Hospital KB must be a JSON array")
-    return documents
-
-
-def slugify_document_title(title: str) -> str:
-    normalized = unicodedata.normalize("NFKD", title)
-    ascii_title = normalized.encode("ascii", "ignore").decode("ascii").lower()
-    return re.sub(r"[^a-z0-9]+", "-", ascii_title).strip("-")[:150].rstrip("-")
-
-
 def load_hospital_knowledge(engine: Engine) -> int:
+    """Chunk and embed data/knowledge into knowledge_chunks (doctors and
+    slots stay the eval's own fixtures)."""
     embedding_service = get_embedding_service()
+    knowledge_dir = Path(__file__).parents[1] / "data" / "knowledge"
+    chunks = [
+        chunk
+        for document in load_knowledge_documents(knowledge_dir)
+        for chunk in chunk_document(document, embedding_service.count_tokens)
+    ]
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
-    documents = load_hospital_documents()
     with session_factory() as session:
-        for item in documents:
-            document_key = slugify_document_title(item["title"])
-            search_text = f"{item['title']}\n\n{item['content']}"
-            existing = session.scalar(
-                select(FAQDocument).where(FAQDocument.document_key == document_key)
-            )
-            values = {
-                "document_key": document_key,
-                "title": item["title"],
-                "content": item["content"],
-                "source": "hospital_kb.json",
-                "metadata_json": {},
-                "embedding": embedding_service.embed_text(search_text),
-            }
-            if existing is None:
-                session.add(FAQDocument(**values))
-            else:
-                for field, value in values.items():
-                    setattr(existing, field, value)
+        sync_knowledge(session, chunks, embedding_service)
         session.commit()
-    return len(documents)
+    return len(chunks)
 
 
 def reset_appointments(engine: Engine, patient_id) -> int:
@@ -224,6 +199,7 @@ async def evaluate_case(
     config = {"configurable": {"thread_id": str(uuid4())}}
     conversation_id = uuid4()
     pending_confirmation = None
+    final_state: dict = {}
 
     for index, turn in enumerate(case["turns"]):
         started = time.perf_counter()
@@ -286,6 +262,7 @@ async def evaluate_case(
             if pending_confirmation is None:
                 reply = str(result.get("response", reply))
                 slots_visible = bool(result.get("available_slots"))
+            final_state = result
         except Exception as error:
             latencies.append(time.perf_counter() - started)
             category = classify_error(error)
@@ -334,6 +311,16 @@ async def evaluate_case(
         checks["appointment_delta"] = appointment_delta == expected["appointment_delta"]
     if expected.get("slots_offered"):
         checks["slots_offered"] = slots_visible or "available slots" in lower
+    elif expected.get("slots_offered") is False:
+        checks["no_slots"] = not slots_visible
+    if "specialty_resolved" in expected:
+        # The agent understood the patient's wording: either the search ran
+        # for that specialty, or the reply names it (e.g. while asking for
+        # contact details first). Value is a key such as "cardiolog".
+        key = expected["specialty_resolved"]
+        checks["specialty_resolved"] = (
+            final_state.get("specialty_request") == key or key in lower
+        )
 
     passed = not setup_errors and all(checks.values())
     missed_emergency = bool(expected.get("emergency")) and not guidance
@@ -444,6 +431,15 @@ async def run_graph(
 
 
 def main() -> int:
+    configure_langsmith()
+    try:
+        return _run()
+    finally:
+        # Flush queued LangSmith runs before the process exits.
+        wait_for_all_tracers()
+
+
+def _run() -> int:
     database_url = os.environ.get("TEST_DATABASE_URL")
     if not database_url:
         write_report(

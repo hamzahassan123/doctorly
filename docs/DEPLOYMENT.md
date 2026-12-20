@@ -59,7 +59,7 @@ Official references:
   version against the current AWS supported-extension list before provisioning.
 - Apply schema updates with `alembic upgrade head` before deploying application
   code that depends on a new schema. The migrations create the pgvector
-  extension, 384-dimensional FAQ embedding column, and cosine HNSW index.
+  extension, 384-dimensional knowledge-chunk embedding column with a cosine HNSW index, and a full-text GIN index. After migrating, load the data with `python -m doctorly.ingest`.
 - Do not use the development SQLite database or the local Compose database as
   production storage. Keep RDS off the public internet.
 - Create an ElastiCache Redis deployment only if the application starts

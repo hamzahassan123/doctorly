@@ -56,6 +56,9 @@ export interface Appointment {
   };
 }
 
+export type PendingAction = "book" | "cancel" | "reschedule";
+export type AppointmentAction = "booked" | "cancelled" | "rescheduled";
+
 export interface ChatResult {
   intent: "faq" | "booking" | "emergency" | "clarifying";
   response: string;
@@ -64,6 +67,8 @@ export interface ChatResult {
   appointment_id?: string;
   awaiting_confirmation?: boolean;
   pending_slot_id?: string;
+  pending_action?: PendingAction;
+  appointment_action?: AppointmentAction;
   status?: string;
 }
 
@@ -147,6 +152,7 @@ export async function apiRequest<T>(
   if (!response.ok) {
     throw new ApiError(await errorMessage(response), response.status);
   }
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
@@ -169,7 +175,15 @@ export const api = {
   me: () => apiRequest<User>("/me"),
   doctors: () => apiRequest<Doctor[]>("/doctors"),
   slots: () => apiRequest<AvailabilitySlot[]>("/slots"),
-  appointments: () => apiRequest<Appointment[]>("/appointments"),
+  appointments: (
+    filters: { status?: AppointmentStatus; when?: "all" | "upcoming" | "past" } = {},
+  ) => {
+    const params = new URLSearchParams();
+    if (filters.status) params.set("status", filters.status);
+    if (filters.when) params.set("when", filters.when);
+    const query = params.toString();
+    return apiRequest<Appointment[]>(`/appointments${query ? `?${query}` : ""}`);
+  },
   book: (availabilitySlotId: string) =>
     apiRequest<Appointment>("/appointments", {
       method: "POST",
@@ -187,6 +201,8 @@ export const api = {
     }),
   conversation: (id: string) =>
     apiRequest<ConversationDetail>(`/conversations/${id}`),
+  deleteConversation: (id: string) =>
+    apiRequest<void>(`/conversations/${id}`, { method: "DELETE" }),
   confirmBooking: (conversationId: string, pendingSlotId: string) =>
     streamBookingConfirmation(conversationId, generateClientMessageId(), pendingSlotId),
   updateStaffAppointment: (
@@ -330,6 +346,8 @@ export async function streamConversationMessage(
         appointment_id: payload.result?.appointment_id,
         awaiting_confirmation: payload.result?.awaiting_confirmation,
         pending_slot_id: payload.result?.pending_slot_id,
+        pending_action: payload.result?.pending_action,
+        appointment_action: payload.result?.appointment_action,
         status: payload.result?.status,
       };
       streamed = {
@@ -429,6 +447,8 @@ export async function streamBookingConfirmation(
             appointment_id: payload.result.appointment_id,
             awaiting_confirmation: payload.result.awaiting_confirmation,
             pending_slot_id: payload.result.pending_slot_id,
+            pending_action: payload.result.pending_action,
+            appointment_action: payload.result.appointment_action,
             status: payload.result.status,
           },
         };

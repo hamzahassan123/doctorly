@@ -102,6 +102,7 @@ def test_anything_next_week_uses_recent_booking_context_and_date_filters(
 
     monkeypatch.setattr(agent_tools, "SessionLocal", lambda: nullcontext(FakeSession()))
     monkeypatch.setattr(agent_tools, "AppointmentRepository", FakeAppointments)
+    monkeypatch.setattr(agent_tools, "_active_specialties", lambda: ["Cardiology"])
     graph = build_patient_support_graph(
         agent_model=model,
         emergency_classifier=FakeEmergencyClassifier(),
@@ -109,10 +110,13 @@ def test_anything_next_week_uses_recent_booking_context_and_date_filters(
     state = graph_state(
         "anything next week instead?",
         available_slots=[{"id": str(uuid4()), "doctor_name": "Dr Earlier"}],
+        specialty_request="cardiolog",
     )
 
     result = graph.invoke(state)
 
+    # The requested specialty is applied even though the model omitted it.
+    assert captured["specialty"] == "Cardiology"
     assert (
         captured["starts_after"].astimezone(ZoneInfo("Asia/Karachi")).date() == monday
     )
@@ -177,7 +181,7 @@ def test_after_three_pm_is_a_hospital_local_time_filter(monkeypatch) -> None:
         doctor=SimpleNamespace(display_name="Dr After", specialty="Cardiology"),
     )
     model = FakeModel(
-        tool_call("find_slots", {"time_after": "15:00:00"}),
+        tool_call("find_slots", {"specialty": "Cardiology", "time_after": "15:00:00"}),
         AIMessage(content="The available time is 3:30 PM Karachi time."),
     )
 
@@ -190,6 +194,7 @@ def test_after_three_pm_is_a_hospital_local_time_filter(monkeypatch) -> None:
 
     monkeypatch.setattr(agent_tools, "SessionLocal", lambda: nullcontext(FakeSession()))
     monkeypatch.setattr(agent_tools, "AppointmentRepository", FakeAppointments)
+    monkeypatch.setattr(agent_tools, "_active_specialties", lambda: ["Cardiology"])
     graph = build_patient_support_graph(
         agent_model=model,
         emergency_classifier=FakeEmergencyClassifier(),
@@ -198,6 +203,7 @@ def test_after_three_pm_is_a_hospital_local_time_filter(monkeypatch) -> None:
 
     assert result["available_slots"] == [
         {
+            "option": "1",
             "id": str(after.id),
             "doctor_id": str(after.doctor_id),
             "doctor_name": "Dr After",
@@ -275,7 +281,11 @@ def test_booking_interrupt_does_not_book_until_matching_confirmation_button(
     config = {"configurable": {"thread_id": str(conversation_id)}}
     initial = graph.invoke(
         {
-            **graph_state("I select this appointment", available_slots=[slot]),
+            **graph_state(
+                "I select this appointment",
+                available_slots=[slot],
+                patient_details={"full_name": "Test Patient", "phone_number": "03001234567"},
+            ),
             "patient_id": patient_id,
             "conversation_id": conversation_id,
         },
@@ -377,6 +387,7 @@ def test_prior_emergency_safety_check_is_passed_to_chat_booking(monkeypatch) -> 
             "patient_id": patient_id,
             "conversation_id": conversation_id,
             "available_slots": [slot],
+            "patient_details": {"full_name": "Test Patient", "phone_number": "03001234567"},
         },
         config=config,
     )

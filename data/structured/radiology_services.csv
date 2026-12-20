@@ -1,0 +1,27 @@
+code,name,modality,body_part,contrast,preparation_summary,duration_minutes,report_turnaround,appointment_required,price_pkr,branches,aliases
+RAD-XR-CHEST,X-Ray Chest PA View,X-Ray,Chest,no,No preparation. Remove metal jewellery from neck and chest.,10,Same day (2 hours),no,1500,isb-g10|isb-e11|rwp-saddar,chest x-ray|CXR|chest xray
+RAD-XR-KNEE,X-Ray Knee AP and Lateral (one side),X-Ray,Knee,no,No preparation.,10,Same day (2 hours),no,1800,isb-g10|isb-e11|rwp-saddar,knee x-ray|ghutne ka x-ray
+RAD-XR-LSPINE,X-Ray Lumbar Spine AP and Lateral,X-Ray,Lower back,no,No preparation. Wear clothing without metal.,15,Same day (2 hours),no,2200,isb-g10|isb-e11|rwp-saddar,back x-ray|lumbar x-ray|kamar ka x-ray
+RAD-XR-ABD,X-Ray Abdomen (Erect and Supine),X-Ray,Abdomen,no,No preparation unless advised.,15,Same day (2 hours),no,1800,isb-g10|isb-e11|rwp-saddar,abdominal x-ray|KUB x-ray
+RAD-XR-OPG,Dental OPG (Panoramic X-Ray),X-Ray,Teeth and jaw,no,No preparation. Remove earrings and dentures.,10,Same day (2 hours),no,1500,isb-g10|isb-e11|rwp-saddar,OPG|dental x-ray|teeth x-ray
+RAD-US-ABD,Ultrasound Whole Abdomen,Ultrasound,Abdomen,no,Fast 6 to 8 hours; small sips of water allowed.,20,Same day,yes,3500,isb-g10|isb-e11|rwp-saddar,abdominal ultrasound|pait ka ultrasound|USG abdomen
+RAD-US-PELV,Ultrasound Pelvis,Ultrasound,Pelvis,no,Full bladder: drink about 1 litre of water 1 hour before and do not urinate.,20,Same day,yes,3000,isb-g10|isb-e11|rwp-saddar,pelvic ultrasound
+RAD-US-KUB,Ultrasound KUB (Kidneys Ureters Bladder),Ultrasound,Kidneys and bladder,no,Moderately full bladder.,20,Same day,yes,3000,isb-g10|isb-e11|rwp-saddar,KUB ultrasound|kidney ultrasound
+RAD-US-OBS,Obstetric Ultrasound (Pregnancy Scan),Ultrasound,Pregnancy,no,Early pregnancy: full bladder. Later pregnancy: no preparation.,20,Same day,yes,3000,isb-g10|isb-e11|rwp-saddar,pregnancy scan|baby scan|obstetric scan
+RAD-US-ANOM,Anomaly Scan (Level II Detailed Pregnancy Scan),Ultrasound,Pregnancy,no,No preparation. Usually done at 18 to 22 weeks.,45,Same day,yes,6500,isb-g10,anomaly scan|level 2 scan|TIFFA
+RAD-US-THY,Ultrasound Thyroid and Neck,Ultrasound,Neck,no,No preparation.,15,Same day,yes,3000,isb-g10|isb-e11|rwp-saddar,thyroid ultrasound
+RAD-US-DOP,Doppler Ultrasound Venous Lower Limb (one leg),Ultrasound,Leg veins,no,No preparation.,30,Same day,yes,6000,isb-g10|rwp-saddar,doppler|DVT scan|leg doppler
+RAD-CT-BRAIN,CT Scan Brain (Plain),CT,Head,no,No preparation. Remove hairpins and earrings.,15,Within 24 hours (emergency 1 hour),no,9000,isb-g10|rwp-saddar,CT head|brain CT
+RAD-CT-CHEST,CT Scan Chest (HRCT),CT,Chest,no,No preparation.,15,Within 24 hours,yes,13000,isb-g10|rwp-saddar,HRCT|chest CT
+RAD-CT-ABDC,CT Scan Abdomen and Pelvis with Contrast,CT,Abdomen and pelvis,yes,Fast 4 to 6 hours. Recent serum creatinine required. Tell staff about contrast allergy or diabetes medicines (metformin).,30,Within 24 hours,yes,22000,isb-g10|rwp-saddar,contrast CT abdomen|CT abdomen
+RAD-CT-KUB,CT KUB (Plain Stone Protocol),CT,Kidneys and bladder,no,No preparation; drink water if advised.,15,Within 24 hours,yes,11000,isb-g10|rwp-saddar,CT KUB|kidney stone CT
+RAD-CT-ANGIO,CT Coronary Angiography,CT,Heart,yes,Fast 4 hours. No tea or coffee for 12 hours. Recent serum creatinine required. Heart-rate medicine may be given.,45,48 hours,yes,38000,isb-g10,CT angiography|CTCA|heart CT
+RAD-MRI-BRAIN,MRI Brain (Plain),MRI,Head,no,Remove all metal. Declare pacemaker or implants. No fasting needed.,30,24 to 48 hours,yes,18000,isb-g10,brain MRI|MRI head
+RAD-MRI-LSPINE,MRI Lumbar Spine (Plain),MRI,Lower back,no,Remove all metal. Declare pacemaker or implants.,30,24 to 48 hours,yes,18000,isb-g10,spine MRI|back MRI|lumbar MRI
+RAD-MRI-KNEE,MRI Knee (one side),MRI,Knee,no,Remove all metal. Declare pacemaker or implants.,30,24 to 48 hours,yes,17000,isb-g10,knee MRI
+RAD-MRI-ABDC,MRI Abdomen with Contrast,MRI,Abdomen,yes,Fast 4 to 6 hours. Recent serum creatinine required. Remove all metal.,60,48 hours,yes,30000,isb-g10,MRI abdomen|MRCP
+RAD-MAMMO,Digital Mammography (Both Breasts),Mammography,Breasts,no,Do not use deodorant or talcum powder on the day. Best done 1 week after periods.,20,24 to 48 hours,yes,6000,isb-g10,mammogram|breast screening
+RAD-DEXA,DEXA Scan (Bone Density),DEXA,Spine and hip,no,No calcium supplements for 24 hours. Wear clothing without metal.,20,Same day,yes,5500,isb-g10|rwp-saddar,bone density|DEXA|osteoporosis scan
+RAD-ECHO,Echocardiography (2D Echo),Cardiac Imaging,Heart,no,No preparation. Bring previous ECG and echo reports.,30,Same day,yes,6000,isb-g10|isb-e11|rwp-saddar,echo|2D echo|heart ultrasound
+RAD-TMT,Treadmill Exercise Stress Test (ETT),Cardiac Testing,Heart,no,Avoid a heavy meal 2 hours before. Wear comfortable shoes. Ask your doctor about beta-blockers.,45,Same day,yes,5500,isb-g10|rwp-saddar,stress test|TMT|ETT|treadmill test
+RAD-ECG,Electrocardiogram (ECG 12-lead),Cardiac Testing,Heart,no,No preparation.,10,Immediate,no,800,isb-g10|isb-e11|rwp-saddar,ECG|EKG|dil ki tracing

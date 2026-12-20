@@ -3,11 +3,16 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 
+// Pre-filled so interviewers can sign in with one click. Visible to anyone
+// who opens the site, so this account must be used only for the demo.
+const DEMO_EMAIL = "hamza140934@gmail.com";
+const DEMO_PASSWORD = "W3j3%9dk!@#F";
+
 export default function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [email, setEmail] = useState(DEMO_EMAIL);
+  const [password, setPassword] = useState(DEMO_PASSWORD);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
