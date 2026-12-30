@@ -232,9 +232,58 @@ in a later release.
 `docker-compose.prod.yml` is a Compose deployment template that expects its
 required secret variables from an external `.env.prod` or environment. It
 does not provision AWS managed RDS/ElastiCache or replace the managed-service
-architecture above. It also exposes the API and Nginx frontend ports for
-container-host use while leaving PostgreSQL un-published. Do not treat it as an
-AWS service deployment specification.
+architecture above. For a Lightsail VM deployment, it serves the frontend
+through Caddy over HTTPS using an IP-address certificate issued by Caddy's
+private CA.
+The API and frontend are reachable only inside the Compose network; PostgreSQL
+is also unpublished.
+
+### Enable HTTPS on a Lightsail VM
+
+The production Compose configuration is set up to use the Lightsail static IPv4
+address `32.236.251.243` directly; no DNS name is required. Caddy issues a
+certificate from its private CA and keeps it available in the persistent
+`caddy_data` volume. The Lightsail firewall must allow inbound TCP ports 80 and
+443; UDP 443 is optional and enables HTTP/3.
+
+Because this certificate is signed by a private CA, browsers and API clients
+that have not been configured to trust that CA will show a certificate warning
+or reject the connection. For trusted HTTPS on devices, install Caddy's public
+root certificate on each client from
+`/data/caddy/pki/authorities/local/root.crt` in the Caddy data volume. Never
+copy or disclose the corresponding `root.key`. Alternatively, use a CA that
+issues publicly trusted certificates for IP addresses. Do not use a
+warning-bypass approach for real patient data.
+
+To copy the public root certificate out of the container on the VM:
+
+```sh
+docker compose --env-file .env.prod -f docker-compose.prod.yml cp caddy:/data/caddy/pki/authorities/local/root.crt ./doctorly-caddy-root.crt
+```
+
+Transfer that certificate to clients over a trusted channel and install it in
+the client's trusted root store. The root certificate is not secret, but the
+private `root.key` must remain on the VM.
+
+On the VM, update the deployment checkout. The default `SITE_ADDRESS` is
+already set to the instance IP; set `SITE_ADDRESS=32.236.251.243` in `.env.prod`
+if that file contains an older hostname. Keep all existing production secrets
+in that file and do not commit it. From the repository directory, run:
+
+```sh
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+docker compose --env-file .env.prod -f docker-compose.prod.yml ps
+docker compose --env-file .env.prod -f docker-compose.prod.yml logs --tail=100 caddy
+```
+
+Confirm `http://32.236.251.243/` redirects to HTTPS and
+`https://32.236.251.243/api/health` returns `{"status":"ok"}` once the client
+trusts the private CA. If Caddy fails to start, check its logs and verify that
+no other service is occupying host ports 80 or 443.
+
+The production Compose file no longer publishes backend port 8000; the API
+should be accessed through the HTTPS frontend proxy. Remove the public Lightsail
+firewall rule for port 8000 after confirming the HTTPS deployment works.
 
 ## AWS references
 

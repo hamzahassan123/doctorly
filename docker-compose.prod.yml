@@ -48,8 +48,6 @@ services:
       LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-doctorly}
       LANGSMITH_TRACING: ${LANGSMITH_TRACING:-false}
       REDIS_URL: redis://redis:6379/0
-    ports:
-      - "8000:8000"
 
   frontend:
     build:
@@ -60,8 +58,26 @@ services:
     restart: unless-stopped
     depends_on:
       - api
+    expose:
+      - "80"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-32.236.251.243}
+    depends_on:
+      - frontend
     ports:
       - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
 
 volumes:
   postgres_data:
+  caddy_data:
+  caddy_config:
