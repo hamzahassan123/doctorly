@@ -113,7 +113,7 @@ wildcard origins for an authenticated application.
 2. Configure GitHub Actions OpenID Connect (OIDC) as an identity provider in
    AWS IAM. Create a dedicated deploy role whose trust policy is limited to
    this GitHub organization/repository and the intended branch or GitHub
-   environment. Avoid long-lived AWS access keys in GitHub secrets.
+environment. Avoid long-lived AWS access keys in GitHub secrets.
 3. Give the role only the required ECR permissions (authenticate and upload
    image layers / image manifests for these repositories). Add separate
    permissions for updating the chosen compute service only if the workflow
@@ -125,13 +125,8 @@ wildcard origins for an authenticated application.
 5. Add a release workflow (or extend the current workflow) that checks out the
    source, assumes the IAM role with GitHub OIDC, logs in to ECR, and uses
    `docker/build-push-action` to build and push both images. Tag images with
-   the commit SHA and optionally a release version; deploy an immutable SHA
-   tag rather than relying only on `latest`.
-
-The existing `.github/workflows/ci.yml` builds the **backend** image with
-`push: false` to verify its Dockerfile. It does not publish an image. The
-workflow's frontend job validates the React app but does not build/push the
-frontend Docker image.
+the commit SHA and optionally a release version; deploy an immutable SHA
+tag rather than relying only on `latest`.
 
 ### Build context and architectures
 
@@ -159,7 +154,7 @@ logs.
 | `DOCTORLY_HOSPITAL_TIMEZONE` | Hospital timezone used to interpret booking dates and times |
 | `CORS_ORIGINS` | Comma-separated allowed browser origins |
 | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Gemini credential, if Google is selected |
-| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` | Optional tracing configuration |
+| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` | LangSmith tracing configuration; production Compose enables tracing and defaults the project to `doctorly` |
 | `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional OpenTelemetry service name and OTLP export endpoint |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`, `EMAIL_FROM` | Optional appointment email delivery configuration |
 | `LOG_LEVEL` | Structured application logging level |
@@ -170,11 +165,13 @@ signing keys using a planned rollout; changing a JWT signing secret invalidates
 existing access tokens. Encode reserved characters in database URLs or use a
 secret/connection mechanism that avoids URL parsing ambiguity.
 
-LangSmith traces may include patient messages and model inputs/outputs.
-Tracing is disabled by default. Do not enable tracing with real patient
-information unless privacy, retention, access, and contractual requirements
-have been reviewed and the data handling is explicitly approved. The
-application's JSON log redaction does not sanitize LangSmith traces.
+Production Compose enables LangSmith tracing and explicitly hides run inputs
+and outputs. This does not guarantee that all trace metadata is free of
+sensitive information; traces can still include operation names, timing, and
+error metadata. Use production tracing only after privacy, retention, access,
+and contractual requirements have been reviewed and the data handling
+explicitly approved. The application's JSON log redaction does not sanitize
+LangSmith traces.
 
 Email is currently triggered as an in-process asynchronous task after booking.
 This is best-effort: a process restart can interrupt delivery. Before
@@ -198,7 +195,7 @@ Recommended release sequence:
 3. Deploy the backend image and wait for health checks.
 4. Deploy the frontend with its production API base and route fallback.
 5. Smoke-test `/health`, `/health/ready`, sign-in, patient booking, and staff
-   authorization using non-production test identities.
+authorization using non-production test identities.
 6. Monitor error rates, database connections, latency, and costs; retain the
    previous image tag for rollback.
 
@@ -219,7 +216,8 @@ in a later release.
 - [ ] Configure production CORS and the frontend API base as described above.
 - [ ] Use GitHub OIDC and least-privilege IAM; do not use long-lived AWS keys.
 - [ ] Store runtime secrets in AWS-managed secret storage and rotate them.
-- [ ] Decide whether LangSmith tracing is appropriate for the data processed.
+- [ ] Review LangSmith trace metadata and confirm privacy, retention, access,
+  and contractual requirements before using production traces.
 - [ ] Provision staff accounts through a trusted administrative process;
   public registration is patient-only.
 - [ ] Validate RDS pgvector migrations and backups/restores before real use.
@@ -233,42 +231,28 @@ in a later release.
 required secret variables from an external `.env.prod` or environment. It
 does not provision AWS managed RDS/ElastiCache or replace the managed-service
 architecture above. For a Lightsail VM deployment, it serves the frontend
-through Caddy over HTTPS using an IP-address certificate issued by Caddy's
-private CA.
+through Caddy over HTTPS using a publicly trusted certificate issued
+automatically for the configured hostname.
 The API and frontend are reachable only inside the Compose network; PostgreSQL
 is also unpublished.
 
 ### Enable HTTPS on a Lightsail VM
 
-The production Compose configuration is set up to use the Lightsail static IPv4
-address `32.236.251.243` directly; no DNS name is required. Caddy issues a
-certificate from its private CA and keeps it available in the persistent
-`caddy_data` volume. The Lightsail firewall must allow inbound TCP ports 80 and
-443; UDP 443 is optional and enables HTTP/3.
+Use a DNS hostname rather than browsing to the IP directly. For this
+deployment, point the DuckDNS A record for `doctorly-app.duckdns.org` to the
+Lightsail static IPv4 address `32.236.251.243`. Caddy obtains and renews a
+publicly trusted certificate automatically when the hostname resolves to this
+server and inbound TCP ports 80 and 443 are reachable. UDP 443 is optional and
+enables HTTP/3. Do not configure `tls internal` for a public browser-facing
+site.
 
-Because this certificate is signed by a private CA, browsers and API clients
-that have not been configured to trust that CA will show a certificate warning
-or reject the connection. For trusted HTTPS on devices, install Caddy's public
-root certificate on each client from
-`/data/caddy/pki/authorities/local/root.crt` in the Caddy data volume. Never
-copy or disclose the corresponding `root.key`. Alternatively, use a CA that
-issues publicly trusted certificates for IP addresses. Do not use a
-warning-bypass approach for real patient data.
+The DuckDNS record must resolve to `32.236.251.243` before deployment. Keep
+the DuckDNS account token private.
 
-To copy the public root certificate out of the container on the VM:
-
-```sh
-docker compose --env-file .env.prod -f docker-compose.prod.yml cp caddy:/data/caddy/pki/authorities/local/root.crt ./doctorly-caddy-root.crt
-```
-
-Transfer that certificate to clients over a trusted channel and install it in
-the client's trusted root store. The root certificate is not secret, but the
-private `root.key` must remain on the VM.
-
-On the VM, update the deployment checkout. The default `SITE_ADDRESS` is
-already set to the instance IP; set `SITE_ADDRESS=32.236.251.243` in `.env.prod`
-if that file contains an older hostname. Keep all existing production secrets
-in that file and do not commit it. From the repository directory, run:
+On the VM, update the deployment checkout. Set `SITE_ADDRESS=doctorly-app.duckdns.org`
+in `.env.prod` (an existing value in that file overrides the Compose default).
+Keep all production secrets in that file and do not commit it. From the
+repository directory, run:
 
 ```sh
 docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
@@ -276,10 +260,12 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml ps
 docker compose --env-file .env.prod -f docker-compose.prod.yml logs --tail=100 caddy
 ```
 
-Confirm `http://32.236.251.243/` redirects to HTTPS and
-`https://32.236.251.243/api/health` returns `{"status":"ok"}` once the client
-trusts the private CA. If Caddy fails to start, check its logs and verify that
-no other service is occupying host ports 80 or 443.
+Confirm `doctorly-app.duckdns.org` resolves to `32.236.251.243`,
+`http://doctorly-app.duckdns.org/` redirects to HTTPS, and
+`https://doctorly-app.duckdns.org/api/health` returns `{"status":"ok"}` without a
+certificate warning. If Caddy fails to start or issue the certificate, check
+its logs, confirm DNS is current, and verify that no other service occupies
+host ports 80 or 443.
 
 The production Compose file no longer publishes backend port 8000; the API
 should be accessed through the HTTPS frontend proxy. Remove the public Lightsail
@@ -289,6 +275,6 @@ firewall rule for port 8000 after confirming the HTTPS deployment works.
 
 - [AWS App Runner availability change](https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html)
 - [Amazon ECS Express Mode getting started](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-getting-started.html)
-- [GitHub Actions: configuring OpenID Connect in AWS](https://docs.github.com/en/actions/deployment/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services)
+- [GitHub Actions: configuring OpenID Connect in AWS](https://docs.github.com/en/actions/deployment/security-hardening-deployments/configuring-openid-connect-in-amazon-web-services)
 - [Amazon RDS for PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_PostgreSQL.html)
 - [Amazon ECR user guide](https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html)
